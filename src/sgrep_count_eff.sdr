@@ -1,0 +1,73 @@
+// Pure idiomatic Sidra literal line counter matching `bgrep --no-config -j1 -c <needle> <file>`.
+// Uses Algebraic Effects (`MatchSink`, `State`, `Fail`), immutable `for (...)`,
+// and Z3-verified search-window bounds. Zero `Cell`, zero `while`, zero `unsafe`, zero raw `Ptr`.
+use sys.env.args
+use sys.fs.mmapBytes
+use sys.io.eprintLn
+use std.bytes.{ImmBytes, immBytesLen, immBytesGet, immBytesEqStrAt}
+use std.simd.{immBytesCountByte, immBytesFindByte}
+use std.eff.{State, execState, Fail, runFail, failFromResult}
+use std.str.intToStr
+
+effect MatchSink {
+    def onLine(pos: Int): Void
+}
+
+// Z3-verified search-window limit: ensures `pos + nLen <= fileLen` for every candidate match.
+verified def needleSearchLimit(fileLen: Int, needleLen: Int): Int
+    requires fileLen >= 0 && needleLen > 0
+    ensures lim -> (lim < 0 ==> fileLen < needleLen)
+        && (lim >= 0 ==> lim + needleLen == fileLen && lim < fileLen)
+= fileLen - needleLen
+
+def scanMatchingLines(b: ImmBytes, needle: String): Void / MatchSink = {
+    let n = immBytesLen(b);
+    let nLen = strLen(needle);
+    if (nLen == 0) {
+        let nl = immBytesCountByte(b, 10);
+        let total = if (n > 0 && immBytesGet(b, n - 1) != 10) nl + 1 else nl;
+        for (k = 0) {
+            if (k >= total) ()
+            else { MatchSink.onLine(k); continue(k + 1) }
+        }
+    } else {
+        let first = strByteAt(needle, 0);
+        let limit = needleSearchLimit(n, nLen);
+        for (i = 0) {
+            if (i > limit) ()
+            else {
+                let pos = immBytesFindByte(b, i, first);
+                if (pos < 0 || pos > limit) ()
+                else if (immBytesEqStrAt(b, pos, needle)) {
+                    MatchSink.onLine(pos);
+                    let nl = immBytesFindByte(b, pos + nLen, 10);
+                    if (nl < 0) () else continue(nl + 1)
+                } else continue(pos + 1)
+            }
+        }
+    }
+}
+
+def countLinesContaining(b: ImmBytes, needle: String): Int =
+    execState(0, () ->
+        match scanMatchingLines(b, needle) {
+            _ -> (),
+            effect MatchSink.onLine(_) -> {
+                State.put(State.get() + 1);
+                resume(())
+            },
+        }
+    )
+
+def runApp(needle: String, path: String): Int / Fail String = {
+    let b = failFromResult(mmapBytes(path));
+    countLinesContaining(b, needle)
+}
+
+def main(): Int = match args() {
+    Cons(_, Cons(needle, Cons(path, _))) -> match runFail(() -> runApp(needle, path)) {
+        Ok(total) -> { printLn(intToStr(total)); 0 },
+        Err(e) -> { eprintLn(e); 1 },
+    },
+    _ -> { eprintLn("usage: sgrep_count_eff <needle> <file>"); 2 },
+}

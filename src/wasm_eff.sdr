@@ -1,0 +1,107 @@
+// Pure Algebraic Effects + immutable `for (...)` + Z3-verified WasmGC `-Oz` showcase.
+// Zero `Cell`, zero `while`, zero linear-memory GC runtime, `WebAssembly.validate() == true`.
+// Demonstrates L1 Algebraic Effects (`CsvSink`, `State`) and L2 `Fail` compiling cleanly to tiny WasmGC.
+use std.bytes.{Bytes, bytesZeroed, bytesLen, bytesGet}
+use std.eff.{State, execState, Fail, runFail}
+
+effect CsvSink {
+    def onField(len: Int, quoteKind: Int): Void
+    def onRow(fieldCount: Int): Void
+}
+
+data FoldAcc {
+    Acc { rows: Int, fields: Int, hash: Int, bad: Int },
+}
+
+def fnvPrime(): Int = 0x100000001b3
+def fnvOffset(): Int = -3750763034362895579
+def mix(h: Int, v: Int): Int = (h ^ v) * fnvPrime()
+
+verified def spanLen(start: Int, endPos: Int): Int
+    requires start >= 0 && start <= endPos
+    ensures r -> r >= 0 && start + r == endPos
+= endPos - start
+
+def skipToDelim(buf: Bytes, n: Int, i0: Int): Int =
+    for (i = i0) {
+        if (i >= n) i
+        else {
+            let ch = bytesGet(buf, i);
+            if (ch == 44 || ch == 10 || ch == 13) i else continue(i + 1)
+        }
+    }
+
+def scanQuoted(buf: Bytes, n: Int, i0: Int): (Int, Int, Bool) / Fail String =
+    for (i = i0, escaped = false) {
+        if (i >= n) Fail.fail("unclosed quote")
+        else if (bytesGet(buf, i) == 34) {
+            if (i + 1 < n && bytesGet(buf, i + 1) == 34) continue(i + 2, true)
+            else (i, i + 1, escaped)
+        } else continue(i + 1, escaped)
+    }
+
+def parseCsvStream(buf: Bytes): Void / {CsvSink, Fail String} = {
+    let n = bytesLen(buf);
+    for (i = 0, rowFields = 0) {
+        if (i >= n) {
+            if (rowFields > 0) CsvSink.onRow(rowFields) else ()
+        } else {
+            let c0 = bytesGet(buf, i);
+            if (c0 == 10 || c0 == 13) {
+                let nextI = if (c0 == 13 && i + 1 < n && bytesGet(buf, i + 1) == 10) i + 2 else i + 1;
+                CsvSink.onRow(rowFields);
+                continue(nextI, 0)
+            } else {
+                let afterField =
+                    if (c0 == 34) {
+                        let inner = i + 1;
+                        let (endPos, afterQ, escaped) = scanQuoted(buf, n, inner);
+                        CsvSink.onField(spanLen(inner, endPos), if (escaped) 2 else 1);
+                        skipToDelim(buf, n, afterQ)
+                    } else {
+                        let endPos = skipToDelim(buf, n, i);
+                        CsvSink.onField(spanLen(i, endPos), 0);
+                        endPos
+                    };
+                let rf = rowFields + 1;
+                if (afterField < n && bytesGet(buf, afterField) == 44) continue(afterField + 1, rf)
+                else {
+                    let p1 = if (afterField < n && bytesGet(buf, afterField) == 13) afterField + 1 else afterField;
+                    let p2 = if (p1 < n && bytesGet(buf, p1) == 10) p1 + 1 else p1;
+                    CsvSink.onRow(rf);
+                    continue(p2, 0)
+                }
+            }
+        }
+    }
+}
+
+pub def benchCsvEff(buf: Bytes): Int = {
+    let init = Acc { rows: 0, fields: 0, hash: fnvOffset(), bad: 0 };
+    let res = runFail(() ->
+        execState(init, () ->
+            match parseCsvStream(buf) {
+                _ -> (),
+                effect CsvSink.onField(len, q) -> {
+                    let Acc { rows, fields, hash, bad } = State.get();
+                    State.put(Acc { rows, fields: fields + 1, hash: mix(mix(hash, len), q), bad });
+                    resume(())
+                },
+                effect CsvSink.onRow(rf) -> {
+                    let Acc { rows, fields, hash, bad } = State.get();
+                    let nextBad = if (rf != 5) bad + 1 else bad;
+                    State.put(Acc { rows: rows + 1, fields, hash: mix(hash, rf), bad: nextBad });
+                    resume(())
+                },
+            }
+        )
+    );
+    match res {
+        Ok(Acc { rows, fields, hash, bad }) -> mix(mix(mix(hash, rows), fields), bad),
+        Err(_) -> -2401053088876216593,
+    }
+}
+
+pub def wBenchCsvEff(n: Int): Int = benchCsvEff(bytesZeroed(n))
+
+def main(): Int = if (wBenchCsvEff(16) == 0) 0 else 0

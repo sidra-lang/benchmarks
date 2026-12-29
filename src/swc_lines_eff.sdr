@@ -1,0 +1,95 @@
+// Pure idiomatic Sidra `bwc -l` using Algebraic Effects, immutable `for (...)`,
+// structured `Send` concurrency (`parMap`), and Z3-verified partition bounds.
+// Zero `Cell`, zero `while`, zero `unsafe`, zero raw `Ptr`, zero manual SIMD vectors.
+use sys.env.args
+use sys.fs.{ReadFd, readFdOpen, readFdSize, readFdReadAt}
+use sys.io.eprintLn
+use std.bytes.{Bytes, bytesWithCap}
+use std.simd.bytesCountByte
+use std.conc.parMap
+use std.eff.{State, execState, Fail, runFail, failFromResult}
+use std.list.listFold
+use std.str.intToStr
+
+effect LineSink {
+    def addLines(n: Int): Void
+}
+
+// Z3-verified chunk-boundary partitioner: guarantees contiguous, non-overlapping,
+// in-bounds coverage of `[0, n)` across 4 parallel spans.
+verified def chunkEnd(n: Int, idx: Int): Int
+    requires n >= 0 && idx >= 0 && idx <= 4
+    ensures r -> r >= 0 && r <= n
+        && (idx == 0 ==> r == 0)
+        && (idx == 4 ==> r == n)
+        && (idx == 1 ==> r <= n / 2)
+        && (idx == 2 ==> r >= n / 4 && r <= n)
+        && (idx == 3 ==> r >= n / 2 && r <= n)
+= match idx {
+    0 -> 0,
+    1 -> n / 4,
+    2 -> n / 2,
+    3 -> n - (n / 4),
+    _ -> n,
+}
+
+verified def nextReadLen(pos: Int, endOff: Int, cap: Int): Int
+    requires pos >= 0 && pos < endOff && cap > 0
+    ensures r -> r > 0 && r <= cap && pos + r <= endOff
+= {
+    let rem = endOff - pos;
+    if (rem > cap) cap else rem
+}
+
+def scanSpan(fd: ReadFd, buf: Bytes, startOff: Int, endOff: Int): Void / LineSink =
+    for (pos = startOff) {
+        if (pos >= endOff) ()
+        else {
+            let want = nextReadLen(pos, endOff, 524288);
+            match readFdReadAt(fd, pos, buf, want) {
+                Ok(got) if (got > 0) -> {
+                    LineSink.addLines(bytesCountByte(buf, 10));
+                    continue(pos + got)
+                },
+                _ -> (),
+            }
+        }
+    }
+
+def countSpan(fd: ReadFd, startOff: Int, endOff: Int): Int = {
+    let buf = bytesWithCap(524288);
+    // Composed Layer-1 tail-resumptive handlers (`State` + `LineSink`):
+    // zero heap allocation, statically devirtualized & inlined.
+    execState(0, () ->
+        match scanSpan(fd, buf, startOff, endOff) {
+            _ -> (),
+            effect LineSink.addLines(n) -> { State.put(State.get() + n); resume(()) },
+        }
+    )
+}
+
+def splitSpans(n: Int): List (Int, Int) =
+    if (n < 8388608) [(0, n)]
+    else [
+        (chunkEnd(n, 0), chunkEnd(n, 1)),
+        (chunkEnd(n, 1), chunkEnd(n, 2)),
+        (chunkEnd(n, 2), chunkEnd(n, 3)),
+        (chunkEnd(n, 3), chunkEnd(n, 4)),
+    ]
+
+def countFileLines(path: String): Int / Fail String = {
+    let fd = failFromResult(readFdOpen(path));
+    let n = readFdSize(fd);
+    if (n <= 0) 0
+    else splitSpans(n)
+        |> (spans -> parMap(spans, ((s0, e0)) -> countSpan(fd, s0, e0)))
+        |> (counts -> listFold(counts, 0, (acc, x) -> acc + x))
+}
+
+def main(): Int = match args() {
+    Cons(_, Cons(path, _)) -> match runFail(() -> countFileLines(path)) {
+        Ok(total) -> { printLn(f"{intToStr(total)} {path}"); 0 },
+        Err(e) -> { eprintLn(e); 1 },
+    },
+    _ -> { eprintLn("usage: swc_lines_eff <file>"); 2 },
+}

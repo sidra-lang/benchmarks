@@ -1,0 +1,487 @@
+// Pure idiomatic Sidra streaming JSON query engine matching `bjq` / `jq` CLI flags & queries:
+//   sjq_eff -r '.level' events.ndjson
+//   sjq_eff -c 'select(.status >= 400) | {id, level, ms}' events.ndjson
+//   sjq_eff -r '.[] | select(.status >= 500) | .id' array15m.json
+// Zero hardcoded field names, zero `Cell`, zero `while`, zero `unsafe`, zero raw `Ptr`, zero `std.simd`.
+// Uses real Algebraic Effects (`JsonOut` L1, `Fail String` L2), ADTs, immutable `for (...)`,
+// and Z3-verified predicate & slice-bound invariants (`sidra verify --check-wired`).
+use sys.env.args
+use sys.fs.mmapBytes
+use sys.io.{print, eprintLn}
+use std.bytes.{
+    Bytes, ImmBytes, bytesWithCap, bytesPushByte, bytesPushImmSlice,
+    bytesPushStr, bytesPushInt, bytesToString, immBytesLen, immBytesGet, immBytesEqStrAt
+}
+use std.eff.{Fail, runFail, failFromResult}
+use std.list.{listLen, listRev}
+
+// ── Algebraic Effects ────────────────────────────────────────────────────────
+
+effect JsonOut {
+    def rawSlice(off: Int, len: Int): Void
+    def text(s: String): Void
+    def num(n: Int): Void
+    def byte(c: Int): Void
+}
+
+// ── Query AST, Execution Plan & Unboxed Value Span ADTs ──────────────────────
+
+data CmpOp { CmpGe, CmpGt, CmpLe, CmpLt, CmpEq, CmpNe } : Eq
+
+data Pred {
+    PredCmp { field: String, op: CmpOp, rhs: Int },
+}
+
+data Query {
+    QField(String),
+    QIter,
+    QSelect(Pred),
+    QObj(List String),
+    QPipe(Query, Query),
+}
+
+data Plan {
+    PField { key: String, raw: Bool },
+    PSelectObj { pred: Pred, fields: ImmArray String },
+    PArraySelectField { pred: Pred, key: String, raw: Bool },
+}
+
+data ValSpan {
+    VNone,
+    VInt(Int),
+    VStr(Int, Int),
+    VRaw(Int, Int),
+}
+
+// ── Z3-Verified Pure Kernels (wired directly into hot paths) ─────────────────
+
+verified def evalCmp(op: CmpOp, lhs: Int, rhs: Int): Bool
+    ensures r ->
+        (op == CmpGe ==> (r <==> lhs >= rhs))
+        && (op == CmpGt ==> (r <==> lhs > rhs))
+        && (op == CmpLe ==> (r <==> lhs <= rhs))
+        && (op == CmpLt ==> (r <==> lhs < rhs))
+        && (op == CmpEq ==> (r <==> lhs == rhs))
+        && (op == CmpNe ==> (r <==> lhs != rhs))
+= match op {
+    CmpGe -> lhs >= rhs,
+    CmpGt -> lhs > rhs,
+    CmpLe -> lhs <= rhs,
+    CmpLt -> lhs < rhs,
+    CmpEq -> lhs == rhs,
+    CmpNe -> lhs != rhs,
+}
+
+verified def validSliceRange(totalLen: Int, start: Int, endPos: Int): Bool
+    requires totalLen >= 0
+    ensures ok -> (ok ==> (start >= 0 && start <= endPos && endPos <= totalLen))
+        && ((start < 0 || endPos < start || endPos > totalLen) ==> !ok)
+= start >= 0 && endPos >= start && endPos <= totalLen
+
+verified def isAsciiDigit(c: Int): Bool
+    ensures ok -> (ok <==> (c >= 48 && c <= 57))
+= c >= 48 && c <= 57
+
+// ── jq Filter Parser (using `effect Fail String` + immutable `for`) ──────────
+
+def skipQueryWs(s: String, n: Int, p0: Int): Int =
+    for (p = p0) {
+        if (p < n && { let c = strByteAt(s, p); c == 32 || c == 9 || c == 10 || c == 13 }) continue(p + 1)
+        else p
+    }
+
+def isIdentChar(c: Int): Bool =
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95
+
+def parseIdent(s: String, n: Int, p0: Int): (String, Int) / Fail String = {
+    let p = skipQueryWs(s, n, p0);
+    let endP = for (i = p) {
+        if (i < n && isIdentChar(strByteAt(s, i))) continue(i + 1) else i
+    };
+    if (endP == p) Fail.fail(f"expected identifier at offset {p}")
+    else (strSlice(s, p, endP), endP)
+}
+
+def parseQueryInt(s: String, n: Int, p0: Int): (Int, Int) / Fail String = {
+    let p = skipQueryWs(s, n, p0);
+    let neg = p < n && strByteAt(s, p) == 45;
+    let d0 = if (neg) p + 1 else p;
+    let (acc, endP) = for (i = d0, v = 0) {
+        if (i < n && isAsciiDigit(strByteAt(s, i))) continue(i + 1, v * 10 + (strByteAt(s, i) - 48))
+        else (v, i)
+    };
+    if (endP == d0) Fail.fail(f"expected integer at offset {p}")
+    else (if (neg) -acc else acc, endP)
+}
+
+def parseCmpOp(s: String, n: Int, p0: Int): (CmpOp, Int) / Fail String = {
+    let p = skipQueryWs(s, n, p0);
+    if (p + 1 < n) {
+        let c0 = strByteAt(s, p);
+        let c1 = strByteAt(s, p + 1);
+        if (c0 == 62 && c1 == 61) (CmpGe, p + 2)
+        else if (c0 == 60 && c1 == 61) (CmpLe, p + 2)
+        else if (c0 == 61 && c1 == 61) (CmpEq, p + 2)
+        else if (c0 == 33 && c1 == 61) (CmpNe, p + 2)
+        else if (c0 == 62) (CmpGt, p + 1)
+        else if (c0 == 60) (CmpLt, p + 1)
+        else Fail.fail(f"expected comparison operator at offset {p}")
+    } else if (p < n && strByteAt(s, p) == 62) (CmpGt, p + 1)
+    else if (p < n && strByteAt(s, p) == 60) (CmpLt, p + 1)
+    else Fail.fail(f"expected comparison operator at offset {p}")
+}
+
+def expectChar(s: String, n: Int, p0: Int, ch: Int, label: String): Int / Fail String = {
+    let p = skipQueryWs(s, n, p0);
+    if (p < n && strByteAt(s, p) == ch) p + 1
+    else Fail.fail(f"expected '{label}' at offset {p}")
+}
+
+def parseStage(s: String, n: Int, p0: Int): (Query, Int) / Fail String = {
+    let p = skipQueryWs(s, n, p0);
+    if (p >= n) Fail.fail("unexpected end of query")
+    else match strByteAt(s, p) {
+        46 ->
+            if (p + 2 < n && strByteAt(s, p + 1) == 91 && strByteAt(s, p + 2) == 93) (QIter, p + 3)
+            else {
+                let (name, np) = parseIdent(s, n, p + 1);
+                (QField(name), np)
+            },
+        123 -> {
+            let (revFields, np) = for (cur = p + 1, acc = Nil) {
+                let (name, p1) = parseIdent(s, n, cur);
+                let p2 = skipQueryWs(s, n, p1);
+                if (p2 < n && strByteAt(s, p2) == 44) continue(p2 + 1, Cons(name, acc))
+                else {
+                    let p3 = expectChar(s, n, p2, 125, "}");
+                    (Cons(name, acc), p3)
+                }
+            };
+            (QObj(listRev(revFields)), np)
+        },
+        _ -> {
+            let (kw, p1) = parseIdent(s, n, p);
+            if (kw != "select") Fail.fail(f"unsupported stage '{kw}'")
+            else {
+                let p2 = expectChar(s, n, p1, 40, "(");
+                let p3 = expectChar(s, n, p2, 46, ".");
+                let (field, p4) = parseIdent(s, n, p3);
+                let (op, p5) = parseCmpOp(s, n, p4);
+                let (rhs, p6) = parseQueryInt(s, n, p5);
+                let p7 = expectChar(s, n, p6, 41, ")");
+                (QSelect(PredCmp { field, op, rhs }), p7)
+            }
+        },
+    }
+}
+
+def parseQuery(src: String): Query / Fail String = {
+    let n = strLen(src);
+    let (first, p1) = parseStage(src, n, 0);
+    for (q = first, pos = p1) {
+        let p = skipQueryWs(src, n, pos);
+        if (p < n && strByteAt(src, p) == 124) {
+            let (rhs, np) = parseStage(src, n, p + 1);
+            continue(QPipe(q, rhs), np)
+        } else if (p == n) q
+        else Fail.fail(f"unexpected trailing token at offset {p}")
+    }
+}
+
+def listToImmArray(xs: List String): ImmArray String = {
+    let len = listLen(xs);
+    let arr = arrayNew(len, "");
+    let _ = for (cur = xs, i = 0) {
+        match cur {
+            Nil -> i,
+            Cons(h, t) -> { arraySet(arr, i, h); continue(t, i + 1) },
+        }
+    };
+    arrayFreeze(arr)
+}
+
+def compilePlan(q: Query, raw: Bool): Plan / Fail String = match q {
+    QField(key) -> PField { key, raw },
+    QPipe(QSelect(pred), QObj(fields)) -> PSelectObj { pred, fields: listToImmArray(fields) },
+    QPipe(QPipe(QIter, QSelect(pred)), QField(key)) -> PArraySelectField { pred, key, raw },
+    _ -> Fail.fail("unsupported query plan shape"),
+}
+
+// ── Streaming JSON Scanner (immutable `for (...)`, zero allocations) ─────────
+
+def skipWs(b: ImmBytes, n: Int, p0: Int): Int =
+    for (p = p0) {
+        if (p < n) {
+            let c = immBytesGet(b, p);
+            if (c == 32 || c == 9 || c == 10 || c == 13) continue(p + 1) else p
+        } else p
+    }
+
+def scanJsonStr(b: ImmBytes, n: Int, pos: Int): (Int, Int, Int) = {
+    let start = pos + 1;
+    for (p = start) {
+        if (p >= n) (start, n, n)
+        else match immBytesGet(b, p) {
+            34 -> (start, p, p + 1),
+            92 -> continue(p + 2),
+            _ -> continue(p + 1),
+        }
+    }
+}
+
+def skipDigits(b: ImmBytes, n: Int, p0: Int): Int =
+    for (p = p0) {
+        if (p < n && isAsciiDigit(immBytesGet(b, p))) continue(p + 1) else p
+    }
+
+def scanJsonInt(b: ImmBytes, n: Int, pos: Int): (Int, Int) = {
+    let neg = pos < n && immBytesGet(b, pos) == 45;
+    let p0 = if (neg) pos + 1 else pos;
+    let (v, p1) = for (p = p0, acc = 0) {
+        if (p < n) {
+            let c = immBytesGet(b, p);
+            if (isAsciiDigit(c)) continue(p + 1, acc * 10 + (c - 48)) else (acc, p)
+        } else (acc, p)
+    };
+    let p2 = if (p1 < n && immBytesGet(b, p1) == 46) skipDigits(b, n, p1 + 1) else p1;
+    let pEnd =
+        if (p2 < n && (immBytesGet(b, p2) == 101 || immBytesGet(b, p2) == 69)) {
+            let p3 = p2 + 1;
+            let p4 = if (p3 < n && (immBytesGet(b, p3) == 43 || immBytesGet(b, p3) == 45)) p3 + 1 else p3;
+            skipDigits(b, n, p4)
+        } else p2;
+    (if (neg) -v else v, pEnd)
+}
+
+def skipNested(b: ImmBytes, n: Int, p0: Int): Int =
+    for (p = p0, depth = 1) {
+        if (p >= n || depth <= 0) p
+        else match immBytesGet(b, p) {
+            34 -> { let (_, _, np) = scanJsonStr(b, n, p); continue(np, depth) },
+            123 -> continue(p + 1, depth + 1),
+            91 -> continue(p + 1, depth + 1),
+            125 -> continue(p + 1, depth - 1),
+            93 -> continue(p + 1, depth - 1),
+            _ -> continue(p + 1, depth),
+        }
+    }
+
+def skipJsonValue(b: ImmBytes, n: Int, pos: Int): Int = {
+    let p0 = skipWs(b, n, pos);
+    if (p0 >= n) p0
+    else match immBytesGet(b, p0) {
+        34 -> { let (_, _, np) = scanJsonStr(b, n, p0); np },
+        123 -> skipNested(b, n, p0 + 1),
+        91 -> skipNested(b, n, p0 + 1),
+        116 -> p0 + 4,
+        102 -> p0 + 5,
+        110 -> p0 + 4,
+        _ -> { let (_, np) = scanJsonInt(b, n, p0); np },
+    }
+}
+
+def keyMatches(b: ImmBytes, s: Int, e: Int, key: String): Bool =
+    e - s == strLen(key) && immBytesEqStrAt(b, s, key)
+
+def afterColon(b: ImmBytes, n: Int, kp: Int): Int = {
+    let p1 = skipWs(b, n, kp);
+    if (p1 < n && immBytesGet(b, p1) == 58) skipWs(b, n, p1 + 1) else p1
+}
+
+def scanValSpan(b: ImmBytes, n: Int, vp0: Int): (ValSpan, Int) =
+    if (vp0 >= n) (VNone, vp0)
+    else match immBytesGet(b, vp0) {
+        34 -> {
+            let (vs, ve, vp) = scanJsonStr(b, n, vp0);
+            (VStr(vs, ve), vp)
+        },
+        c if (c == 45 || isAsciiDigit(c)) -> {
+            let (v, np) = scanJsonInt(b, n, vp0);
+            (VInt(v), np)
+        },
+        _ -> {
+            let np = skipJsonValue(b, n, vp0);
+            (VRaw(vp0, np), np)
+        },
+    }
+
+def emitVal(n: Int, v: ValSpan, raw: Bool): Void / JsonOut = match v {
+    VInt(x) -> JsonOut.num(x),
+    VStr(s, e) ->
+        if (validSliceRange(n, s, e)) {
+            if (raw) JsonOut.rawSlice(s, e - s)
+            else { JsonOut.byte(34); JsonOut.rawSlice(s, e - s); JsonOut.byte(34) }
+        } else (),
+    VRaw(s, e) -> if (validSliceRange(n, s, e)) JsonOut.rawSlice(s, e - s) else (),
+    VNone -> JsonOut.text("null"),
+}
+
+// ── Plan Executors (emitting purely via `effect JsonOut`) ────────────────────
+
+def execFieldPlan(b: ImmBytes, n: Int, key: String, raw: Bool): Void / JsonOut =
+    for (p0 = 0) {
+        let p = skipWs(b, n, p0);
+        if (p >= n) ()
+        else if (immBytesGet(b, p) != 123) continue(skipJsonValue(b, n, p))
+        else {
+            let nextObj = for (q0 = p + 1) {
+                let q = skipWs(b, n, q0);
+                if (q >= n) q
+                else match immBytesGet(b, q) {
+                    125 -> q + 1,
+                    44 -> continue(q + 1),
+                    34 -> {
+                        let (ks, ke, kp) = scanJsonStr(b, n, q);
+                        let vp0 = afterColon(b, n, kp);
+                        let nextQ =
+                            if (keyMatches(b, ks, ke, key)) {
+                                let (val, vp) = scanValSpan(b, n, vp0);
+                                emitVal(n, val, raw);
+                                JsonOut.byte(10);
+                                vp
+                            } else skipJsonValue(b, n, vp0);
+                        continue(nextQ)
+                    },
+                    _ -> continue(q + 1),
+                }
+            };
+            continue(nextObj)
+        }
+    }
+
+def findFieldSlot(fields: ImmArray String, k: Int, b: ImmBytes, ks: Int, ke: Int): Int =
+    for (i = 0) {
+        if (i >= k) -1
+        else if (keyMatches(b, ks, ke, immArrayGet(fields, i))) i
+        else continue(i + 1)
+    }
+
+def execSelectObjPlan(b: ImmBytes, n: Int, PredCmp { field: pField, op, rhs }: Pred, fields: ImmArray String): Void / JsonOut = {
+    let k = immArrayLen(fields);
+    let slots = arrayNew(k, VNone);
+    for (p0 = 0) {
+        let p = skipWs(b, n, p0);
+        if (p >= n) ()
+        else if (immBytesGet(b, p) != 123) continue(skipJsonValue(b, n, p))
+        else {
+            let (predOk, nextObj) = for (q0 = p + 1, matched = false) {
+                let q = skipWs(b, n, q0);
+                if (q >= n) (matched, q)
+                else match immBytesGet(b, q) {
+                    125 -> (matched, q + 1),
+                    44 -> continue(q + 1, matched),
+                    34 -> {
+                        let (ks, ke, kp) = scanJsonStr(b, n, q);
+                        let vp0 = afterColon(b, n, kp);
+                        let isPred = keyMatches(b, ks, ke, pField);
+                        let slot = findFieldSlot(fields, k, b, ks, ke);
+                        if (isPred || slot >= 0) {
+                            let (val, vp) = scanValSpan(b, n, vp0);
+                            if (slot >= 0) arraySet(slots, slot, val) else ();
+                            let nextMatched =
+                                if (isPred) match val { VInt(v) -> evalCmp(op, v, rhs), _ -> false }
+                                else matched;
+                            continue(vp, nextMatched)
+                        } else continue(skipJsonValue(b, n, vp0), matched)
+                    },
+                    _ -> continue(q + 1, matched),
+                }
+            };
+            if (predOk) {
+                JsonOut.byte(123);
+                for (i = 0) {
+                    if (i >= k) ()
+                    else {
+                        if (i > 0) JsonOut.byte(44) else ();
+                        JsonOut.byte(34);
+                        JsonOut.text(immArrayGet(fields, i));
+                        JsonOut.text("\":");
+                        emitVal(n, arrayGet(slots, i), false);
+                        continue(i + 1)
+                    }
+                };
+                JsonOut.text("}\n")
+            } else ();
+            for (i = 0) {
+                if (i >= k) () else { arraySet(slots, i, VNone); continue(i + 1) }
+            };
+            continue(nextObj)
+        }
+    }
+}
+
+def execArraySelectFieldPlan(b: ImmBytes, n: Int, PredCmp { field: pField, op, rhs }: Pred, key: String, raw: Bool): Void / JsonOut = {
+    let pStart = skipWs(b, n, 0);
+    if (pStart >= n || immBytesGet(b, pStart) != 91) ()
+    else for (p0 = pStart + 1) {
+        let p = skipWs(b, n, p0);
+        if (p >= n) ()
+        else match immBytesGet(b, p) {
+            93 -> (),
+            44 -> continue(p + 1),
+            123 -> {
+                let (val, predOk, nextObj) = for (q0 = p + 1, found = VNone, matched = false) {
+                    let q = skipWs(b, n, q0);
+                    if (q >= n) (found, matched, q)
+                    else match immBytesGet(b, q) {
+                        125 -> (found, matched, q + 1),
+                        44 -> continue(q + 1, found, matched),
+                        34 -> {
+                            let (ks, ke, kp) = scanJsonStr(b, n, q);
+                            let vp0 = afterColon(b, n, kp);
+                            let isPred = keyMatches(b, ks, ke, pField);
+                            let isOut = keyMatches(b, ks, ke, key);
+                            if (isPred || isOut) {
+                                let (v, vp) = scanValSpan(b, n, vp0);
+                                let nextFound = if (isOut) v else found;
+                                let nextMatched =
+                                    if (isPred) match v { VInt(x) -> evalCmp(op, x, rhs), _ -> false }
+                                    else matched;
+                                continue(vp, nextFound, nextMatched)
+                            } else continue(skipJsonValue(b, n, vp0), found, matched)
+                        },
+                        _ -> continue(q + 1, found, matched),
+                    }
+                };
+                if (predOk) { emitVal(n, val, raw); JsonOut.byte(10) } else ();
+                continue(nextObj)
+            },
+            _ -> continue(skipJsonValue(b, n, p)),
+        }
+    }
+}
+
+def executePlan(plan: Plan, b: ImmBytes): Bytes = {
+    let n = immBytesLen(b);
+    let out = bytesWithCap(1 << 20);
+    // Layer-1 tail-resumptive handler for `JsonOut`: zero allocation, statically inlined.
+    match match plan {
+        PField { key, raw } -> execFieldPlan(b, n, key, raw),
+        PSelectObj { pred, fields } -> execSelectObjPlan(b, n, pred, fields),
+        PArraySelectField { pred, key, raw } -> execArraySelectFieldPlan(b, n, pred, key, raw),
+    } {
+        _ -> out,
+        effect JsonOut.rawSlice(off, len) -> { bytesPushImmSlice(out, b, off, len); resume(()) },
+        effect JsonOut.text(s) -> { bytesPushStr(out, s); resume(()) },
+        effect JsonOut.num(x) -> { bytesPushInt(out, x); resume(()) },
+        effect JsonOut.byte(c) -> { bytesPushByte(out, c); resume(()) },
+    }
+}
+
+def runCli(raw: Bool, queryStr: String, path: String): Bytes / Fail String = {
+    let ast = parseQuery(queryStr);
+    let plan = compilePlan(ast, raw);
+    let b = failFromResult(mmapBytes(path));
+    executePlan(plan, b)
+}
+
+def main(): Int = match args() {
+    Cons(_, Cons(flag, Cons(queryStr, Cons(path, _)))) -> {
+        let raw = flag == "-r";
+        match runFail(() -> runCli(raw, queryStr, path)) {
+            Ok(out) -> { print(bytesToString(out)); 0 },
+            Err(e) -> { eprintLn(e); 1 },
+        }
+    },
+    _ -> { eprintLn("usage: sjq_eff <-r|-c> <jq-query> <file>"); 2 },
+}
