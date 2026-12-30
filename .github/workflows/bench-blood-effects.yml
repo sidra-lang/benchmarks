@@ -1,0 +1,137 @@
+name: "Benchmark: Blood Algebraic Effects"
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions runner platform"
+        type: choice
+        default: "macos-15"
+        options:
+          - macos-15
+          - ubuntu-24.04
+      sidra_version:
+        description: "Sidra release tag (e.g. latest or v0.10.0)"
+        type: string
+        default: "latest"
+      rounds:
+        description: "Strict ABBA rounds per workload"
+        type: string
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  bench-blood-effects:
+    name: "blood-effects (${{ inputs.runner || 'macos-15' }})"
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Sidra release tag & SHA
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQ_SIDRA: ${{ inputs.sidra_version || 'latest' }}
+        run: |
+          if [ "$REQ_SIDRA" = "latest" ]; then
+            SIDRA_TAG="$(gh api repos/sidra-lang/sidra.sdr/releases/latest --jq .tag_name)"
+          else
+            SIDRA_TAG="$REQ_SIDRA"
+          fi
+          SIDRA_SHA="$(gh api "repos/sidra-lang/sidra.sdr/commits/${SIDRA_TAG}" --jq .sha)"
+          echo "sidra_tag=$SIDRA_TAG" >> "$GITHUB_OUTPUT"
+          echo "sidra_sha=$SIDRA_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install z3 ripgrep jq
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang ripgrep jq xz-utils
+          Z3_VER="5.3.3"
+          Z3_DIR="z3-${Z3_VER}-x64-glibc-2.39"
+          TMP_Z3="$(mktemp -d)"
+          curl -fsSL --retry 3 "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VER}/${Z3_DIR}.zip" -o "$TMP_Z3/z3.zip"
+          unzip -q "$TMP_Z3/z3.zip" -d "$TMP_Z3"
+          mkdir -p "$HOME/.local/z3/bin"
+          install -m 0755 "$TMP_Z3/${Z3_DIR}/bin/z3" "$HOME/.local/z3/bin/z3"
+          rm -rf "$TMP_Z3"
+          echo "$HOME/.local/z3/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Node.js 22 (WasmGC validation)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Sidra (${{ steps.resolve.outputs.sidra_tag }})
+        env:
+          SIDRA_TAG: ${{ steps.resolve.outputs.sidra_tag }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="sidra-${SIDRA_TAG}-darwin-arm64.tar.gz"
+          else
+            ASSET="sidra-${SIDRA_TAG}-linux-x86_64.tar.gz"
+          fi
+          mkdir -p "$HOME/.sidra"
+          curl -fsSL --retry 3 "https://github.com/sidra-lang/sidra.sdr/releases/download/${SIDRA_TAG}/${ASSET}" \
+            | tar -xz -C "$HOME/.sidra" --strip-components=1
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          "$HOME/.sidra/bin/sidra" --version
+
+      - name: Run blood-effects benchmark suite
+        run: |
+          python3 blood-effects/scripts/bench.py \
+            --rounds "${{ inputs.rounds || '5' }}" \
+            --json blood-effects/.bench_data/results.json
+
+      - name: Write Markdown comparison table to GitHub Job Summary
+        env:
+          SIDRA_TAG: ${{ steps.resolve.outputs.sidra_tag }}
+          SIDRA_SHA: ${{ steps.resolve.outputs.sidra_sha }}
+          RUNNER_NAME: ${{ inputs.runner || 'macos-15' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          d = json.loads(Path("blood-effects/.bench_data/results.json").read_text())
+          print("## Sidra Pure Algebraic Effects Benchmark")
+          print()
+          print(f"- **Runner**: `GitHub Actions {os.environ['RUNNER_NAME']}` (`{d['host']}`)")
+          print(f"- **Sidra**: `{d['sidra_version']}` (`{os.environ['SIDRA_TAG']}` @ `{os.environ['SIDRA_SHA'][:10]}`)")
+          print(f"- **Protocol**: strict ABBA, `{d['protocol']['rounds']}` rounds + `{d['protocol']['warmups']}` warmups, 100% SHA-256 parity")
+          print()
+          print("| Workload | Sidra Wall | Sidra CPU | Peak RSS | Reference (`rg`/`jq`) | vs Ref |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for r in d["abba"]:
+              s = r["results"]["sidra"]
+              ref = r["results"].get("ref")
+              if ref:
+                  spd = ref["wall_med_ms"] / s["wall_med_ms"]
+                  ref_s = f"{ref['wall_med_ms']:.2f} ms"
+                  vs_s = f"**{spd:.2f}× faster**" if spd >= 1.0 else f"{1.0/spd:.2f}× slower"
+              else:
+                  ref_s = "—"
+                  vs_s = "—"
+              print(f"| {r['label']} | {s['wall_med_ms']:.2f} ms | {s['cpu_med_ms']:.2f} ms | {s['rss_med_mib']:.1f} MiB | {ref_s} | {vs_s} |")
+          PY
+
+      - name: Upload results artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-effects-${{ inputs.runner || 'macos-15' }}
+          path: blood-effects/.bench_data/results.json
+          retention-days: 30

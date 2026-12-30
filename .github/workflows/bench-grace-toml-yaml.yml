@@ -1,0 +1,184 @@
+name: "Benchmark: Grace TOML & YAML"
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions runner platform"
+        type: choice
+        default: "macos-15"
+        options:
+          - macos-15
+          - ubuntu-24.04
+      sidra_version:
+        description: "Sidra release tag (e.g. latest or v0.10.0)"
+        type: string
+        default: "latest"
+      grace_version:
+        description: "Grace release tag (e.g. latest, v0.3.8, or v0.2.17)"
+        type: string
+        default: "latest"
+      runs:
+        description: "Timed ABBA interleaved rounds per binary"
+        type: string
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  bench-grace-toml-yaml:
+    name: "grace-toml-yaml (${{ inputs.runner || 'macos-15' }})"
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve exact Sidra & Grace release tags and commit SHAs
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQ_SIDRA: ${{ inputs.sidra_version || 'latest' }}
+          REQ_GRACE: ${{ inputs.grace_version || 'latest' }}
+        run: |
+          if [ "$REQ_SIDRA" = "latest" ]; then
+            SIDRA_TAG="$(gh api repos/sidra-lang/sidra.sdr/releases/latest --jq .tag_name)"
+          else
+            SIDRA_TAG="$REQ_SIDRA"
+          fi
+          SIDRA_SHA="$(gh api "repos/sidra-lang/sidra.sdr/commits/${SIDRA_TAG}" --jq .sha)"
+
+          if [ "$REQ_GRACE" = "latest" ]; then
+            GRACE_TAG="$(gh api repos/egoist/grace/releases/latest --jq .tag_name)"
+          else
+            GRACE_TAG="$REQ_GRACE"
+          fi
+          GRACE_SHA="$(gh api "repos/egoist/grace/commits/${GRACE_TAG}" --jq .sha)"
+
+          echo "sidra_tag=$SIDRA_TAG" >> "$GITHUB_OUTPUT"
+          echo "sidra_sha=$SIDRA_SHA" >> "$GITHUB_OUTPUT"
+          echo "grace_tag=$GRACE_TAG" >> "$GITHUB_OUTPUT"
+          echo "grace_sha=$GRACE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved Sidra: $SIDRA_TAG ($SIDRA_SHA)"
+          echo "Resolved Grace: $GRACE_TAG ($GRACE_SHA)"
+
+      - name: Install system dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install z3 libyaml
+          clang++ --version | head -n 1
+          rustc --version
+          z3 --version
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libyaml-dev clang xz-utils
+          Z3_VER="5.3.3"
+          Z3_DIR="z3-${Z3_VER}-x64-glibc-2.39"
+          TMP_Z3="$(mktemp -d)"
+          curl -fsSL --retry 3 "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VER}/${Z3_DIR}.zip" -o "$TMP_Z3/z3.zip"
+          unzip -q "$TMP_Z3/z3.zip" -d "$TMP_Z3"
+          mkdir -p "$HOME/.local/z3/bin"
+          install -m 0755 "$TMP_Z3/${Z3_DIR}/bin/z3" "$HOME/.local/z3/bin/z3"
+          rm -rf "$TMP_Z3"
+          echo "$HOME/.local/z3/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/z3/bin/z3" --version
+          clang++ --version | head -n 1
+          rustc --version
+
+      - name: Install Sidra (${{ steps.resolve.outputs.sidra_tag }})
+        env:
+          SIDRA_TAG: ${{ steps.resolve.outputs.sidra_tag }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="sidra-${SIDRA_TAG}-darwin-arm64.tar.gz"
+          else
+            ASSET="sidra-${SIDRA_TAG}-linux-x86_64.tar.gz"
+          fi
+          mkdir -p "$HOME/.sidra"
+          curl -fsSL --retry 3 "https://github.com/sidra-lang/sidra.sdr/releases/download/${SIDRA_TAG}/${ASSET}" \
+            | tar -xz -C "$HOME/.sidra" --strip-components=1
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          echo "SIDRA_BIN=$HOME/.sidra/bin/sidra" >> "$GITHUB_ENV"
+          "$HOME/.sidra/bin/sidra" --version
+
+      - name: Install Grace (${{ steps.resolve.outputs.grace_tag }})
+        env:
+          GRACE_TAG: ${{ steps.resolve.outputs.grace_tag }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="grace-${GRACE_TAG}-aarch64-apple-darwin.tar.gz"
+          else
+            ASSET="grace-${GRACE_TAG}-x86_64-unknown-linux-gnu.tar.gz"
+          fi
+          mkdir -p "$HOME/.local/grace"
+          curl -fsSL --retry 3 "https://github.com/egoist/grace/releases/download/${GRACE_TAG}/${ASSET}" \
+            | tar -xz -C "$HOME/.local/grace"
+          GRACE_EXE="$(find "$HOME/.local/grace" -type f -name grace | head -n 1)"
+          chmod +x "$GRACE_EXE"
+          echo "$(dirname "$GRACE_EXE")" >> "$GITHUB_PATH"
+          echo "GRACE_BIN=$GRACE_EXE" >> "$GITHUB_ENV"
+          "$GRACE_EXE" --version
+
+      - name: Install Zig 0.14.1 & Odin dev-2026-12a
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ZIG_URL="https://ziglang.org/download/0.14.1/zig-aarch64-macos-0.14.1.tar.xz"
+            ODIN_URL="https://github.com/odin-lang/Odin/releases/download/dev-2026-12a/odin-macos-arm64-dev-2026-12a-christmas.tar.gz"
+          else
+            ZIG_URL="https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz"
+            ODIN_URL="https://github.com/odin-lang/Odin/releases/download/dev-2026-12a/odin-linux-amd64-dev-2026-12a-christmas.tar.gz"
+          fi
+          mkdir -p "$HOME/.local/zig" "$HOME/.local/odin"
+          curl -fsSL --retry 3 "$ZIG_URL" | tar -xJ -C "$HOME/.local/zig" --strip-components=1
+          curl -fsSL --retry 3 "$ODIN_URL" | tar -xz -C "$HOME/.local/odin" --strip-components=1
+          echo "$HOME/.local/zig" >> "$GITHUB_PATH"
+          echo "$HOME/.local/odin" >> "$GITHUB_PATH"
+          echo "ZIG_BIN=$HOME/.local/zig/zig" >> "$GITHUB_ENV"
+          echo "ODIN_BIN=$HOME/.local/odin/odin" >> "$GITHUB_ENV"
+          "$HOME/.local/zig/zig" version
+          "$HOME/.local/odin/odin" version
+
+      - name: Build native opponents (Grace, C++, Rust, Zig 0.14, Odin)
+        run: |
+          ./grace-toml-yaml/scripts/setup_opponents.sh
+
+      - name: Run Z3 verify, spec tests, 6-language wait4() benchmark & render chart
+        env:
+          BENCH_RUNNER: "GitHub Actions ${{ inputs.runner || 'macos-15' }}"
+          SIDRA_REF: ${{ steps.resolve.outputs.sidra_tag }}
+          SIDRA_SHA: ${{ steps.resolve.outputs.sidra_sha }}
+          GRACE_REF: ${{ steps.resolve.outputs.grace_tag }}
+          GRACE_SHA: ${{ steps.resolve.outputs.grace_sha }}
+        run: |
+          python3 grace-toml-yaml/scripts/bench.py \
+            --runs "${{ inputs.runs || '5' }}" \
+            --warmup 1 \
+            --chart \
+            --json grace-toml-yaml/.bench_data/results.json \
+            --csv grace-toml-yaml/.bench_data/results.csv \
+            --summary-md grace-toml-yaml/.bench_data/summary.md
+
+      - name: Write Markdown comparison table to GitHub Job Summary
+        run: |
+          cat grace-toml-yaml/.bench_data/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark results & 4:5 comparison chart
+        uses: actions/upload-artifact@v4
+        with:
+          name: grace-toml-yaml-${{ inputs.runner || 'macos-15' }}
+          path: |
+            grace-toml-yaml/.bench_data/results.json
+            grace-toml-yaml/.bench_data/results.csv
+            grace-toml-yaml/.bench_data/summary.md
+            grace-toml-yaml/assets/sidra-vs-grace-toml-yaml.png
+          retention-days: 30

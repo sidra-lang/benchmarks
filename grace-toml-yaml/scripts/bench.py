@@ -8,9 +8,11 @@ Zig 0.14 (zig-toml / kubkon/zig-yaml), Odin (Up05/toml_parser / libyaml), and
 Rust (toml 0.8 / yaml-rust2) on the exact same 50,000-service corpora.
 """
 import argparse
+import csv
 import json
 import os
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -40,13 +42,88 @@ def run_cmd(cmd: list[str], cwd: Path | None = None, check: bool = True) -> subp
     return subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=make_env(), capture_output=True, text=True, check=check)
 
 
+def probe_version(cmd: list[str]) -> str:
+    try:
+        p = run_cmd(cmd, check=False)
+        out = (p.stdout or p.stderr or "").strip()
+        return out.splitlines()[0].strip() if out else ""
+    except Exception:
+        return ""
+
+
+def extract_semver(text: str, keep_patch: bool = True) -> str:
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
+    if not m:
+        return ""
+    if keep_patch and m.group(3) is not None:
+        return f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+    return f"{m.group(1)}.{m.group(2)}"
+
+
+def collect_versions() -> dict:
+    sidra_bin = os.environ.get("SIDRA_BIN") or shutil.which("sidra") or "sidra"
+    grace_bin = os.environ.get("GRACE_BIN") or shutil.which("grace") or ""
+    zig_bin = os.environ.get("ZIG_BIN") or shutil.which("zig") or ""
+    odin_bin = os.environ.get("ODIN_BIN") or shutil.which("odin") or ""
+    rustc_bin = shutil.which("rustc") or ""
+    clang_bin = shutil.which("clang++") or ""
+
+    sidra_raw = probe_version([sidra_bin, "--version"])
+    grace_raw = probe_version([grace_bin, "--version"]) if grace_bin else os.environ.get("GRACE_VERSION", "")
+    zig_raw = probe_version([zig_bin, "version"]) if zig_bin else ""
+    odin_raw = probe_version([odin_bin, "version"]) if odin_bin else ""
+    rust_raw = probe_version([rustc_bin, "--version"]) if rustc_bin else ""
+    clang_raw = probe_version([clang_bin, "--version"]) if clang_bin else ""
+
+    sidra_ver = extract_semver(sidra_raw, keep_patch=True) or "0.10.0"
+    grace_ver = extract_semver(grace_raw, keep_patch=True) or os.environ.get("GRACE_REF", "").lstrip("v") or "0.3.8"
+    zig_ver = extract_semver(zig_raw, keep_patch=True) or "0.14.1"
+    rust_ver = extract_semver(rust_raw, keep_patch=True) or "1.101"
+
+    return {
+        "sidra": sidra_ver,
+        "sidra_raw": sidra_raw,
+        "sidra_ref": os.environ.get("SIDRA_REF", ""),
+        "sidra_sha": os.environ.get("SIDRA_SHA", ""),
+        "grace": grace_ver,
+        "grace_raw": grace_raw,
+        "grace_ref": os.environ.get("GRACE_REF", ""),
+        "grace_sha": os.environ.get("GRACE_SHA", ""),
+        "zig": zig_ver,
+        "zig_raw": zig_raw,
+        "odin_raw": odin_raw,
+        "rust": rust_ver,
+        "rust_short": extract_semver(rust_raw, keep_patch=False) or "1.101",
+        "rust_raw": rust_raw,
+        "clang_raw": clang_raw,
+    }
+
+
 def cpu_brand() -> str:
     if sys.platform == "darwin":
         try:
-            return run_cmd(["sysctl", "-n", "machdep.cpu.brand_string"]).stdout.strip()
+            brand = run_cmd(["sysctl", "-n", "machdep.cpu.brand_string"]).stdout.strip()
+            if brand:
+                return brand
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux"):
+        try:
+            for ln in Path("/proc/cpuinfo").read_text(errors="ignore").splitlines():
+                if ln.lower().startswith("model name"):
+                    return ln.split(":", 1)[1].strip()
         except Exception:
             pass
     return platform.processor() or platform.machine()
+
+
+def github_run_url() -> str:
+    server = os.environ.get("GITHUB_SERVER_URL", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    if server and repo and run_id:
+        return f"{server}/{repo}/actions/runs/{run_id}"
+    return ""
 
 
 def build_harness() -> None:
@@ -59,71 +136,25 @@ def build_harness() -> None:
 
 def build_sidra() -> dict:
     info = {}
+    sidra_bin = os.environ.get("SIDRA_BIN") or shutil.which("sidra") or "sidra"
     # 1. Z3 verification with zero-orphan check
     for name in ("bench_toml.sdr", "bench_yaml.sdr"):
-        p = run_cmd(["sidra", "verify", "--check-wired", "--src-root", "src", f"src/{name}"], cwd=SIDRA_DIR)
+        p = run_cmd([sidra_bin, "verify", "--check-wired", "--src-root", "src", f"src/{name}"], cwd=SIDRA_DIR)
         info[f"verify_{name}"] = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else "OK"
 
     # 2. Exhaustive TOML v1.0.0 & YAML 1.2 compliance tests
-    pt = run_cmd(["sidra", "run", "--src-root", "src", "tests/spec_tests.sdr"], cwd=SIDRA_DIR)
+    pt = run_cmd([sidra_bin, "run", "--src-root", "src", "tests/spec_tests.sdr"], cwd=SIDRA_DIR)
     info["spec_tests"] = pt.stdout.strip().splitlines()
 
     # 3. Release builds with L1/L2 effect tier report
     for key, src in (("sidra_toml", "src/bench_toml.sdr"), ("sidra_yaml", "src/bench_yaml.sdr")):
         out_bin = BIN / key
         pb = run_cmd(
-            ["sidra", "build", src, "-O3", "--single-cgu", "--report-effects", "-o", str(out_bin)],
+            [sidra_bin, "build", src, "-O3", "--single-cgu", "--report-effects", "-o", str(out_bin)],
             cwd=SIDRA_DIR,
         )
         info[f"effects_{key}"] = [ln.strip() for ln in pb.stdout.splitlines() if ln.strip()]
     return info
-
-
-def measure_one(bin_path: Path, corpus: Path, runs: int, warmup: int) -> dict:
-    with tempfile.NamedTemporaryFile(prefix="bench_out_", suffix=".txt", delete=False) as tf:
-        out_path = Path(tf.name)
-    try:
-        for _ in range(warmup):
-            p = run_cmd([str(MEASURE_BIN), str(out_path), str(bin_path), str(corpus)])
-            _, _, rc = p.stdout.strip().split()
-            if int(rc) != 0:
-                raise RuntimeError(f"{bin_path.name} failed warmup rc={rc}")
-
-        e2e_ms, rss_mib = [], []
-        stdout_text = ""
-        for _ in range(runs):
-            p = run_cmd([str(MEASURE_BIN), str(out_path), str(bin_path), str(corpus)])
-            ms_s, rss_s, rc_s = p.stdout.strip().split()
-            if int(rc_s) != 0:
-                raise RuntimeError(f"{bin_path.name} failed rc={rc_s}")
-            e2e_ms.append(float(ms_s))
-            rss_mib.append(int(rss_s) / 1048576.0)
-            stdout_text = out_path.read_text().strip()
-
-        pure_ms = []
-        for _ in range(runs):
-            p = run_cmd([str(bin_path), str(corpus), "--pure"])
-            for line in p.stderr.splitlines():
-                if line.startswith("pure_ms="):
-                    pure_ms.append(float(line.split("=", 1)[1]))
-                    break
-
-        size_bytes = corpus.stat().st_size
-        med_e2e = statistics.median(e2e_ms)
-        med_pure = statistics.median(pure_ms) if pure_ms else 0.0
-        med_rss = statistics.median(rss_mib)
-        gbps = (size_bytes / 1e9) / (med_pure / 1e3) if med_pure > 0 else 0.0
-        return {
-            "e2e_ms": round(med_e2e, 3),
-            "e2e_runs": [round(x, 3) for x in e2e_ms],
-            "pure_ms": round(med_pure, 3),
-            "pure_runs": [round(x, 3) for x in pure_ms],
-            "pure_gbps": round(gbps, 3),
-            "rss_mib": round(med_rss, 2),
-            "stdout": stdout_text,
-        }
-    finally:
-        out_path.unlink(missing_ok=True)
 
 
 def measure_interleaved(entries: list[tuple[str, Path]], corpus: Path, runs: int, warmup: int) -> dict:
@@ -164,7 +195,9 @@ def measure_interleaved(entries: list[tuple[str, Path]], corpus: Path, runs: int
         ref_out = out_map[ref_name]
         for name, _ in entries[1:]:
             if out_map[name] != ref_out:
-                raise RuntimeError(f"PARITY MISMATCH: {name} != {ref_name}\n  {ref_name}: {ref_out}\n  {name}: {out_map[name]}")
+                raise RuntimeError(
+                    f"PARITY MISMATCH: {name} != {ref_name}\n  {ref_name}: {ref_out}\n  {name}: {out_map[name]}"
+                )
 
         size_bytes = corpus.stat().st_size
         results = {}
@@ -204,6 +237,102 @@ def print_section(title: str, results: dict, order: list[tuple[str, str]]) -> No
         print(f"{label:28s} | {r['e2e_ms']:9.2f} | {r['pure_ms']:9.2f} | {r['pure_gbps']:6.2f} | {r['rss_mib']:9.2f} | {rel:>16s}")
 
 
+def write_csv(path: Path, toml_res: dict, yaml_res: dict, toml_order: list, yaml_order: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["format", "key", "label", "e2e_ms", "pure_ms", "pure_gbps", "rss_mib", "vs_sidra_e2e", "vs_sidra_rss"])
+        for fmt, res, order in (("toml", toml_res, toml_order), ("yaml", yaml_res, yaml_order)):
+            s_e2e = res["sidra"]["e2e_ms"]
+            s_rss = res["sidra"]["rss_mib"]
+            for key, label in order:
+                if key not in res:
+                    continue
+                r = res[key]
+                w.writerow([
+                    fmt,
+                    key,
+                    label,
+                    f"{r['e2e_ms']:.3f}",
+                    f"{r['pure_ms']:.3f}",
+                    f"{r['pure_gbps']:.3f}",
+                    f"{r['rss_mib']:.2f}",
+                    f"{r['e2e_ms'] / s_e2e:.2f}",
+                    f"{r['rss_mib'] / s_rss:.2f}",
+                ])
+
+
+def format_summary_md(payload: dict, toml_order: list, yaml_order: list) -> str:
+    v = payload["versions"]
+    c = payload["corpora"]
+    sv = payload.get("sidra_verification", {})
+
+    def fmt_ver(raw: str, sha: str = "") -> str:
+        s = raw or "n/a"
+        if sha:
+            s += f" (`{sha[:10]}`)"
+        return s
+
+    lines = [
+        "## Sidra vs Grace / TOML v1.0.0 & YAML 1.2 Benchmark",
+        "",
+        "| Metadata | Value |",
+        "| --- | --- |",
+        f"| **Runner / OS** | `{payload.get('runner') or payload['os']}` (`{payload['os']}`) |",
+        f"| **CPU** | `{payload['cpu']}` |",
+        f"| **Protocol** | Isolated C `vfork() + execvp() + wait4()`, `{payload['runs']}`-run ABBA interleaved median, `100%` byte-for-byte stdout parity |",
+        f"| **Sidra** | `{fmt_ver(v.get('sidra_raw') or v.get('sidra', ''), v.get('sidra_sha', ''))}` (`-O3 --single-cgu`) |",
+        f"| **Grace** | `{fmt_ver(v.get('grace_raw') or v.get('grace', ''), v.get('grace_sha', ''))}` (`--release`) |",
+        f"| **C++** | `{v.get('clang_raw') or 'clang++'}` (`-O3`, `toml++` / `rapidyaml 0.16`) |",
+        f"| **Zig** | `{v.get('zig_raw') or v.get('zig', '')}` (`-OReleaseFast`, `zig-toml` / `kubkon/zig-yaml`) |",
+        f"| **Odin** | `{v.get('odin_raw') or 'odin'}` (`-o:speed`, `Up05/toml_parser` / `libyaml`) |",
+        f"| **Rust** | `{v.get('rust_raw') or v.get('rust', '')}` (`--release lto=true`, `toml 0.8` / `yaml-rust2`) |",
+    ]
+    if payload.get("github_run_url"):
+        lines.append(f"| **CI Run** | {payload['github_run_url']} |")
+    lines.append("")
+
+    for sec_title, res, order in (
+        (f"### 01 / TOML v1.0.0 (`{c['toml_mib']:.2f} MiB` · `{c['toml_bytes']:,} B` · `50,000 [[services]]`)", payload["toml"], toml_order),
+        (f"### 02 / YAML 1.2 (`{c['yaml_mib']:.2f} MiB` · `{c['yaml_bytes']:,} B` · `50,000 services`)", payload["yaml"], yaml_order),
+    ):
+        lines.append(sec_title)
+        lines.append("")
+        lines.append("| Implementation | End-to-End (`wait4()`) | Pure Parse | Pure Throughput | Peak RSS (`ru_maxrss`) | Sidra Advantage |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        s_e2e = res["sidra"]["e2e_ms"]
+        s_rss = res["sidra"]["rss_mib"]
+        for key, label in order:
+            if key not in res:
+                continue
+            r = res[key]
+            if key == "sidra":
+                rel = "**1.00× (baseline)**"
+            else:
+                e_ratio = r["e2e_ms"] / s_e2e
+                m_ratio = r["rss_mib"] / s_rss
+                e_txt = f"{e_ratio:.2f}× faster" if e_ratio >= 1.0 else f"{1.0 / e_ratio:.2f}× slower"
+                m_txt = f"{m_ratio:.2f}× less RAM" if m_ratio >= 1.0 else f"{1.0 / m_ratio:.2f}× more RAM"
+                rel = f"**{e_txt} · {m_txt}**"
+            lines.append(
+                f"| {label} | {r['e2e_ms']:.2f} ms | {r['pure_ms']:.2f} ms | {r['pure_gbps']:.2f} GB/s | {r['rss_mib']:.2f} MiB | {rel} |"
+            )
+        lines.append("")
+
+    lines.append("### Verification & Parity Gate")
+    lines.append("")
+    if sv.get("verify_bench_toml.sdr"):
+        lines.append(f"- **Z3 TOML**: `{sv['verify_bench_toml.sdr']}`")
+    if sv.get("verify_bench_yaml.sdr"):
+        lines.append(f"- **Z3 YAML**: `{sv['verify_bench_yaml.sdr']}`")
+    for line in sv.get("spec_tests", []):
+        lines.append(f"- **Spec Suite**: `{line}`")
+    sample_out = payload["toml"]["sidra"].get("stdout", "")
+    lines.append(f"- **Byte-for-Byte Parity**: `PASS` across all implementations (`{sample_out}`)")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=5, help="Timed runs per binary (default: 5)")
@@ -212,12 +341,18 @@ def main() -> None:
     ap.add_argument("--skip-build", action="store_true", help="Reuse prebuilt binaries in .bench_data/bin")
     ap.add_argument("--chart", action="store_true", help="Also render assets/sidra-vs-grace-toml-yaml.png after benchmarking")
     ap.add_argument("--json", type=str, default=None, help="Output JSON path")
+    ap.add_argument("--csv", type=str, default=None, help="Output CSV path")
+    ap.add_argument("--summary-md", type=str, default=None, help="Write Markdown summary table to file")
     args = ap.parse_args()
     if args.quick:
         args.runs = 3
         args.warmup = 1
 
+    versions = collect_versions()
     print(f"CPU: {cpu_brand()} ({platform.system()} {platform.machine()})")
+    print(f"Sidra: {versions['sidra_raw'] or versions['sidra']}")
+    if versions["grace_raw"] or versions["grace"]:
+        print(f"Grace: {versions['grace_raw'] or versions['grace']}")
     toml_corpus, yaml_corpus = generate_corpora(CORPORA)
     print(f"TOML corpus: {toml_corpus.stat().st_size:,} B ({toml_corpus.stat().st_size/1048576:.2f} MiB)")
     print(f"YAML corpus: {yaml_corpus.stat().st_size:,} B ({yaml_corpus.stat().st_size/1048576:.2f} MiB)")
@@ -231,22 +366,27 @@ def main() -> None:
         for line in sidra_info.get("spec_tests", []):
             print(" ", line)
 
+    s_ver = versions["sidra"]
+    g_ver = versions["grace"]
+    z_ver = versions["zig"]
+    r_ver = versions["rust_short"]
+
     # Discover all available prebuilt / freshly built binaries
     toml_candidates = [
-        ("sidra", "Sidra 0.9.0 (8B tape)", BIN / "sidra_toml"),
-        ("grace", "Grace 0.2.17 (std.toml)", BIN / "grace_toml_nat" if (BIN / "grace_toml_nat").exists() else BIN / "grace_toml"),
-        ("zig", "Zig 0.14.1 (zig-toml)", BIN / "zig_toml"),
+        ("sidra", f"Sidra {s_ver} (8B tape)", BIN / "sidra_toml"),
+        ("grace", f"Grace {g_ver} (std.toml)", BIN / "grace_toml_nat" if (BIN / "grace_toml_nat").exists() else BIN / "grace_toml"),
+        ("zig", f"Zig {z_ver} (zig-toml)", BIN / "zig_toml"),
         ("cpp", "C++ (toml++)", BIN / "cpp_toml"),
         ("odin", "Odin (Up05/toml_parser)", BIN / "odin_toml"),
-        ("rust", "Rust 1.101 (toml 0.8)", BIN / "rust_toml"),
+        ("rust", f"Rust {r_ver} (toml 0.8)", BIN / "rust_toml"),
     ]
     yaml_candidates = [
-        ("sidra", "Sidra 0.9.0 (8B tape)", BIN / "sidra_yaml"),
-        ("grace", "Grace 0.2.17 (std.yaml)", BIN / "grace_yaml_nat" if (BIN / "grace_yaml_nat").exists() else BIN / "grace_yaml"),
+        ("sidra", f"Sidra {s_ver} (8B tape)", BIN / "sidra_yaml"),
+        ("grace", f"Grace {g_ver} (std.yaml)", BIN / "grace_yaml_nat" if (BIN / "grace_yaml_nat").exists() else BIN / "grace_yaml"),
         ("cpp", "C++ (rapidyaml 0.16)", BIN / "cpp_yaml"),
-        ("zig", "Zig 0.14.1 (zig-yaml)", BIN / "zig_yaml"),
+        ("zig", f"Zig {z_ver} (zig-yaml)", BIN / "zig_yaml"),
         ("odin", "Odin (libyaml)", BIN / "odin_yaml"),
-        ("rust", "Rust 1.101 (yaml-rust2)", BIN / "rust_yaml"),
+        ("rust", f"Rust {r_ver} (yaml-rust2)", BIN / "rust_yaml"),
     ]
 
     toml_active = [(k, p) for k, _, p in toml_candidates if p.exists()]
@@ -255,24 +395,31 @@ def main() -> None:
     toml_res = measure_interleaved(toml_active, toml_corpus, args.runs, args.warmup)
     yaml_res = measure_interleaved(yaml_active, yaml_corpus, args.runs, args.warmup)
 
+    toml_order = [(k, lbl) for k, lbl, _ in toml_candidates]
+    yaml_order = [(k, lbl) for k, lbl, _ in yaml_candidates]
+
     print_section(
         f"01 / TOML v1.0.0 ({toml_corpus.stat().st_size/1048576:.2f} MiB · 50,000 [[services]])",
         toml_res,
-        [(k, lbl) for k, lbl, _ in toml_candidates],
+        toml_order,
     )
     print_section(
         f"02 / YAML 1.2 ({yaml_corpus.stat().st_size/1048576:.2f} MiB · 50,000 services)",
         yaml_res,
-        [(k, lbl) for k, lbl, _ in yaml_candidates],
+        yaml_order,
     )
     print("\nPARITY: 100% byte-for-byte identical stdout across all implementations!")
 
     out_json = Path(args.json) if args.json else (DATA / "results.json")
+    out_csv = Path(args.csv) if args.csv else (DATA / "results.csv")
     payload = {
         "cpu": cpu_brand(),
         "os": f"{platform.system()} {platform.machine()}",
+        "runner": os.environ.get("BENCH_RUNNER", ""),
+        "github_run_url": github_run_url(),
         "runs": args.runs,
         "warmup": args.warmup,
+        "versions": versions,
         "corpora": {
             "toml_bytes": toml_corpus.stat().st_size,
             "toml_mib": round(toml_corpus.stat().st_size / 1048576.0, 2),
@@ -285,8 +432,17 @@ def main() -> None:
         "toml": toml_res,
         "yaml": yaml_res,
     }
+    out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(payload, indent=2) + "\n")
-    print(f"Results saved to: {out_json}")
+    write_csv(out_csv, toml_res, yaml_res, toml_order, yaml_order)
+    print(f"Results saved to: {out_json} and {out_csv}")
+
+    if args.summary_md:
+        md_path = Path(args.summary_md)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(format_summary_md(payload, toml_order, yaml_order) + "\n", encoding="utf-8")
+        print(f"Summary saved to: {md_path}")
+
     if args.chart:
         render_py = ROOT / "scripts" / "render_chart.py"
         out_png = ROOT / "assets" / "sidra-vs-grace-toml-yaml.png"

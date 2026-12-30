@@ -7,6 +7,9 @@ Optimized for 100% zero-crop display in X (Twitter) iOS & Web single-image feeds
 import argparse
 import html
 import json
+import os
+import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,22 +18,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_JSON = ROOT / ".bench_data" / "results.json"
 DEFAULT_OUT = ROOT / "assets" / "sidra-vs-grace-toml-yaml.png"
-CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def find_chrome() -> str:
+    env_bin = os.environ.get("CHROME_BIN", "").strip()
+    if env_bin and Path(env_bin).exists():
+        return env_bin
+    candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        shutil.which("google-chrome") or "",
+        shutil.which("google-chrome-stable") or "",
+        shutil.which("chromium") or "",
+        shutil.which("chromium-browser") or "",
+    ]
+    for c in candidates:
+        if c and Path(c).exists():
+            return c
+    raise RuntimeError("Google Chrome / Chromium binary not found (set CHROME_BIN)")
 
 
 def fmt_mult(v: float) -> str:
-    if v >= 10.0:
-        return f"{v:.1f}×"
     return f"{v:.1f}×"
 
 
 def bar_html(kind: str, pct: float, ms: float, rss: float, extra_tag: str = "") -> str:
-    # Bar label goes inside bar when wide enough (>= 34%), else outside to the right
+    # Bar label goes inside bar when wide enough, else outside to the right
     val_str = f"{ms:.2f} ms · {rss:.1f} MiB"
     if extra_tag:
         val_str = f"{val_str}  ({extra_tag})"
     w = max(1.8, min(100.0, pct))
-    inside = (w >= 38.0 and not extra_tag) or (w >= 54.0)
+    inside = (w >= 38.0 and not extra_tag) or (w >= 56.0)
     if inside:
         return (
             f'<div class="bar-line">'
@@ -58,7 +76,12 @@ def row_html(title: str, desc: str, sidra: dict, grace: dict, opp: dict, is_firs
 
     speedup = o_ms / s_ms
     ram_mult = o_rss / s_rss
-    vs_grace = f"{g_ms / s_ms:.1f}× vs Grace" if is_first_in_section else ""
+    vs_grace = ""
+    if is_first_in_section:
+        if g_ms >= s_ms:
+            vs_grace = f"{g_ms / s_ms:.1f}× vs Grace"
+        else:
+            vs_grace = f"{s_ms / g_ms:.1f}× slower vs Grace"
 
     return f"""
     <div class="row">
@@ -81,23 +104,52 @@ def row_html(title: str, desc: str, sidra: dict, grace: dict, opp: dict, is_firs
     """
 
 
+def short_cpu_label(cpu: str, runner: str) -> str:
+    c = cpu.replace("(Virtual)", "").strip()
+    if "EPYC" in c:
+        # e.g. "AMD EPYC 7763 64-Core Processor" -> "AMD EPYC 7763"
+        parts = c.split()
+        c = " ".join(parts[:3])
+    if runner:
+        return f"{c} · {runner}"
+    return c
+
+
 def build_html(data: dict) -> str:
-    cpu = data.get("cpu", "Apple M5")
+    cpu = data.get("cpu", "Apple Silicon")
+    runner = data.get("runner", "")
+    runs = data.get("runs", 5)
+    os_str = data.get("os", "")
+    vers = data.get("versions", {})
+
+    sidra_ver = vers.get("sidra", "0.10.0")
+    grace_ver = vers.get("grace", "0.3.8")
+    grace_sha = (vers.get("grace_sha") or "")[:7]
+    zig_ver = ".".join(vers.get("zig", "0.14.1").split(".")[:2])
+    rust_ver = vers.get("rust_short") or vers.get("rust", "1.101")
+
+    sidra_legend = f"Sidra {sidra_ver}"
+    grace_legend = f"Grace {grace_ver}" + (f" ({grace_sha})" if grace_sha else "")
+
+    is_arm = ("arm64" in os_str.lower()) or ("aarch64" in os_str.lower())
+    cpp_flag = "-mcpu=native" if (is_arm and "darwin" in os_str.lower()) else "-march=native"
+    simd_label = "SWAR+NEON" if is_arm else "SWAR+SIMD"
+
     t = data["toml"]
     y = data["yaml"]
     corp = data["corpora"]
 
     t_rows = [
-        ("vs Zig 0.14", "zig-toml · -OReleaseFast", "zig"),
-        ("vs C++", "toml++ · clang++ -O3 -mcpu=native", "cpp"),
+        (f"vs Zig {zig_ver}", "zig-toml · -OReleaseFast", "zig"),
+        ("vs C++", f"toml++ · clang++ -O3 {cpp_flag}", "cpp"),
         ("vs Odin", "Up05/toml_parser · -o:speed", "odin"),
-        ("vs Rust 1.101", "toml 0.8 · --release lto=true", "rust"),
+        (f"vs Rust {rust_ver}", "toml 0.8 · --release lto=true", "rust"),
     ]
     y_rows = [
         ("vs C++", "rapidyaml 0.16 (pre-reserved) · -O3", "cpp"),
-        ("vs Zig 0.14", "kubkon/zig-yaml · -OReleaseFast", "zig"),
+        (f"vs Zig {zig_ver}", "kubkon/zig-yaml · -OReleaseFast", "zig"),
         ("vs Odin", "odin-yaml (libyaml) · -o:speed", "odin"),
-        ("vs Rust 1.101", "yaml-rust2 · --release lto=true", "rust"),
+        (f"vs Rust {rust_ver}", "yaml-rust2 · --release lto=true", "rust"),
     ]
 
     toml_rows_html = "\n".join(
@@ -115,6 +167,7 @@ def build_html(data: dict) -> str:
     t_gbps = t["sidra"]["pure_gbps"]
     y_pure = y["sidra"]["pure_ms"]
     y_gbps = y["sidra"]["pure_gbps"]
+    hw_label = short_cpu_label(cpu, runner)
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -134,7 +187,7 @@ def build_html(data: dict) -> str:
     overflow: hidden;
     background: #f6f3ec;
     color: #111111;
-    font-family: "Inter", "SF Pro Display", "Helvetica Neue", "Helvetica", sans-serif;
+    font-family: "Inter", "SF Pro Display", "Helvetica Neue", "Helvetica", "Liberation Sans", sans-serif;
     -webkit-font-smoothing: antialiased;
   }}
   .poster {{
@@ -190,7 +243,7 @@ def build_html(data: dict) -> str:
   .pill {{
     border: 1.5px solid #111111;
     padding: 5px 8px;
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 9.5px;
     font-weight: 700;
     letter-spacing: 0.04em;
@@ -203,34 +256,40 @@ def build_html(data: dict) -> str:
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     margin-top: 10px;
     margin-bottom: 20px;
   }}
   .subtitle {{
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 500;
     color: #777269;
     letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }}
   .legend {{
     display: flex;
     align-items: center;
-    gap: 14px;
-    font-size: 12.5px;
+    gap: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     letter-spacing: -0.01em;
+    white-space: nowrap;
+    flex-shrink: 0;
   }}
   .leg-item {{
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
   }}
   .leg-item.sidra {{ color: #1450e8; }}
   .leg-item.grace {{ color: #111111; }}
   .leg-item.native {{ color: #d92d20; }}
   .swatch {{
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
     display: inline-block;
   }}
   .swatch.sidra {{ background: #1450e8; }}
@@ -253,14 +312,14 @@ def build_html(data: dict) -> str:
     align-items: baseline;
   }}
   .sec-title {{
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 11.5px;
     font-weight: 800;
     letter-spacing: 0.06em;
     color: #111111;
   }}
   .sec-meta {{
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 11px;
     font-weight: 500;
     color: #777269;
@@ -295,7 +354,7 @@ def build_html(data: dict) -> str:
     color: #111111;
   }}
   .row-desc {{
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 10.5px;
     font-weight: 500;
     color: #8b857b;
@@ -308,7 +367,7 @@ def build_html(data: dict) -> str:
     flex-shrink: 0;
   }}
   .ram-badge {{
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 10.5px;
     font-weight: 600;
     color: #6b665d;
@@ -350,7 +409,7 @@ def build_html(data: dict) -> str:
   .bar.native {{ background: #d92d20; }}
 
   .bar-val {{
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 10.5px;
     font-weight: 700;
     color: #f6f3ec;
@@ -358,7 +417,7 @@ def build_html(data: dict) -> str:
     letter-spacing: -0.01em;
   }}
   .bar-val-out {{
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 10.5px;
     font-weight: 700;
     margin-left: 7px;
@@ -377,7 +436,7 @@ def build_html(data: dict) -> str:
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    font-family: "SF Mono", "JetBrains Mono", "Menlo", monospace;
+    font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
     font-size: 10.5px;
   }}
   .foot-left {{
@@ -405,10 +464,10 @@ def build_html(data: dict) -> str:
   </div>
 
   <div class="sub-row">
-    <div class="subtitle">End-to-End Read + Parse + Query · {html.escape(cpu)} · lower is better</div>
+    <div class="subtitle">E2E Read + Parse + Query · {html.escape(hw_label)} · lower is better</div>
     <div class="legend">
-      <span class="leg-item sidra"><span class="swatch sidra"></span>Sidra 0.9</span>
-      <span class="leg-item grace"><span class="swatch grace"></span>Grace 0.2.17</span>
+      <span class="leg-item sidra"><span class="swatch sidra"></span>{html.escape(sidra_legend)}</span>
+      <span class="leg-item grace"><span class="swatch grace"></span>{html.escape(grace_legend)}</span>
       <span class="leg-item native"><span class="swatch native"></span>Native -O3</span>
     </div>
   </div>
@@ -436,7 +495,7 @@ def build_html(data: dict) -> str:
   </div>
 
   <div class="footer">
-    <span class="foot-left">Isolated C wait4() · 5-run median · 8B flat-tape SWAR+NEON · Z3 verified</span>
+    <span class="foot-left">Isolated C wait4() · {runs}-run median · 8B flat-tape {simd_label} · Z3 verified</span>
     <span class="foot-right">github.com/sidra-lang/benchmarks</span>
   </div>
 </div>
@@ -446,13 +505,14 @@ def build_html(data: dict) -> str:
 
 
 def render_png(html_text: str, out_png: Path) -> None:
+    chrome_bin = find_chrome()
     out_png.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="chrome_chart_") as td:
         html_path = Path(td) / "chart.html"
         profile_dir = Path(td) / "profile"
         html_path.write_text(html_text, encoding="utf-8")
         cmd = [
-            CHROME_BIN,
+            chrome_bin,
             "--headless=new",
             "--disable-gpu",
             "--no-first-run",
@@ -462,8 +522,10 @@ def render_png(html_text: str, out_png: Path) -> None:
             "--force-device-scale-factor=2",
             "--window-size=800,1000",
             f"--screenshot={out_png.resolve()}",
-            html_path.as_uri(),
         ]
+        if platform.system() == "Linux":
+            cmd.append("--no-sandbox")
+        cmd.append(html_path.as_uri())
         res = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if not out_png.exists() or out_png.stat().st_size == 0:
             raise RuntimeError(f"Chrome screenshot failed (rc={res.returncode}): {res.stderr}")
