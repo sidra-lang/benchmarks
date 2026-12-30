@@ -1,208 +1,237 @@
-// Exhaustive TOML v1.0.0 & YAML 1.2 Compliance Tests for Pure Sidra Parsers
-use std.bytes.immBytesFromString
+// End-to-End Compliance Smoke Tests for Official `toml` (v0.3.0) & `yaml` (v0.3.0) Packages
 use std.eff.{runFail}
 use sys.io.{print}
-use tape.{
-    CfgDoc, NodeKind, KNull, KBool, KInt, KFloat, KStr, KDatetime, KArray, KTable,
-    resolvePath, nodeKindOf, getPathStr, getPathInt, getPathFloat, getPathBool, getPathLen
+use toml.{
+  TomlDoc,
+  parseDocStr as parseTomlStr,
+  getPathStr as tomlStr,
+  getPathInt as tomlInt,
+  getPathFloat as tomlFloat,
+  getPathBool as tomlBool,
+  getPathLen as tomlLen
 }
-use toml_parser.parseToml
-use yaml_parser.parseYaml
+use yaml.{
+  YamlDoc, KNull,
+  parseDocStr as parseYamlStr,
+  resolvePath as yamlResolve,
+  nodeKindOf as yamlKind,
+  getPathStr as yamlStr,
+  getPathInt as yamlInt,
+  getPathFloat as yamlFloat,
+  getPathBool as yamlBool,
+  getPathLen as yamlLen
+}
 
 def assertTrue(cond: Bool, msg: String): Void =
-    if (!cond) panic(f"ASSERTION FAILED: {msg}") else ()
+  if (!cond) panic(f"ASSERTION FAILED: {msg}") else ()
 
-def parseTomlOk(s: String): CfgDoc =
-    match runFail(() -> parseToml(immBytesFromString(s))) {
-        Ok(d) -> d,
-        Err(e) -> panic(f"expected valid TOML, got error: {e}"),
-    }
+def parseTomlOk(s: String): TomlDoc = match parseTomlStr(s) {
+  Ok(d) -> d,
+  Err(e) -> panic(f"expected valid TOML, got error: {e}"),
+}
 
-def parseTomlErr(s: String, label: String): Void =
-    match runFail(() -> parseToml(immBytesFromString(s))) {
-        Ok(_) -> panic(f"expected invalid TOML ({label}), but parsed ok"),
-        Err(_) -> (),
-    }
+def parseTomlErr(s: String, label: String): Void = match parseTomlStr(s) {
+  Ok(_) -> panic(f"expected invalid TOML ({label}), but parsed ok"),
+  Err(_) -> (),
+}
 
-def parseYamlOk(s: String): CfgDoc =
-    match runFail(() -> parseYaml(immBytesFromString(s))) {
-        Ok(d) -> d,
-        Err(e) -> panic(f"expected valid YAML, got error: {e}"),
-    }
+def parseYamlOk(s: String): YamlDoc = match parseYamlStr(s) {
+  Ok(d) -> d,
+  Err(e) -> panic(f"expected valid YAML, got error: {e}"),
+}
 
-def mustStr(doc: CfgDoc, path: String): String =
-    match runFail(() -> getPathStr(doc, path)) {
-        Ok(v) -> v,
-        Err(e) -> panic(f"getPathStr({path}) failed: {e}"),
-    }
+def tStr(doc: TomlDoc, path: String): String = match runFail(() -> tomlStr(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"tomlStr({path}) failed: {e}"),
+}
 
-def mustInt(doc: CfgDoc, path: String): Int =
-    match runFail(() -> getPathInt(doc, path)) {
-        Ok(v) -> v,
-        Err(e) -> panic(f"getPathInt({path}) failed: {e}"),
-    }
+def tInt(doc: TomlDoc, path: String): Int = match runFail(() -> tomlInt(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"tomlInt({path}) failed: {e}"),
+}
 
-def mustFloat(doc: CfgDoc, path: String): Float =
-    match runFail(() -> getPathFloat(doc, path)) {
-        Ok(v) -> v,
-        Err(e) -> panic(f"getPathFloat({path}) failed: {e}"),
-    }
+def tFloat(doc: TomlDoc, path: String): Float = match runFail(() -> tomlFloat(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"tomlFloat({path}) failed: {e}"),
+}
 
-def mustBool(doc: CfgDoc, path: String): Bool =
-    match runFail(() -> getPathBool(doc, path)) {
-        Ok(v) -> v,
-        Err(e) -> panic(f"getPathBool({path}) failed: {e}"),
-    }
+def tBool(doc: TomlDoc, path: String): Bool = match runFail(() -> tomlBool(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"tomlBool({path}) failed: {e}"),
+}
 
-def mustLen(doc: CfgDoc, path: String): Int =
-    match runFail(() -> getPathLen(doc, path)) {
-        Ok(v) -> v,
-        Err(e) -> panic(f"getPathLen({path}) failed: {e}"),
-    }
+def tLen(doc: TomlDoc, path: String): Int = match runFail(() -> tomlLen(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"tomlLen({path}) failed: {e}"),
+}
+
+def yStr(doc: YamlDoc, path: String): String = match runFail(() -> yamlStr(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"yamlStr({path}) failed: {e}"),
+}
+
+def yInt(doc: YamlDoc, path: String): Int = match runFail(() -> yamlInt(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"yamlInt({path}) failed: {e}"),
+}
+
+def yFloat(doc: YamlDoc, path: String): Float = match runFail(() -> yamlFloat(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"yamlFloat({path}) failed: {e}"),
+}
+
+def yBool(doc: YamlDoc, path: String): Bool = match runFail(() -> yamlBool(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"yamlBool({path}) failed: {e}"),
+}
+
+def yLen(doc: YamlDoc, path: String): Int = match runFail(() -> yamlLen(doc, path)) {
+  Ok(v) -> v,
+  Err(e) -> panic(f"yamlLen({path}) failed: {e}"),
+}
 
 def testTomlSpec(): Void = {
-    let src = "# Sidra TOML v1.0.0 exhaustive test\n"
-        + "title = \"Sidra \\\"v1.0\\\"\\n\\t\\u0041\"\n"
-        + "literal = 'C:\\Users\\sidra\\raw'\n"
-        + "ml_basic = \"\"\"\nHello \\\n   World!\"\"\"\n"
-        + "ml_lit = '''\nline1\nline2'''\n"
-        + "int_dec = 1_000_000\n"
-        + "int_neg = -42\n"
-        + "int_hex = 0xdead_beef\n"
-        + "int_oct = 0o755\n"
-        + "int_bin = 0b1101_0110\n"
-        + "int_big = 9000000000000000000\n"
-        + "flt = 3.14159\n"
-        + "flt_exp = 6.626e-34\n"
-        + "flag_t = true\n"
-        + "flag_f = false\n"
-        + "created = 2026-12-28T21:00:00Z\n"
-        + "a.b.c = 99\n"
-        + "a.b.d = \"dotted\"\n"
-        + "inline_tbl = { host = \"localhost\", port = 8080, nested = { ok = true } }\n"
-        + "nums = [\n  10,\n  20, # comment\n  30,\n]\n"
-        + "\n[database]\n"
-        + "enabled = true\n"
-        + "ports = [8000, 8001, 8002]\n"
-        + "\"special.key\" = \"quoted\"\n"
-        + "\n[database.pool]\n"
-        + "max_conns = 64\n"
-        + "\n[[products]]\n"
-        + "name = \"Hammer\"\n"
-        + "sku = 738594937\n"
-        + "\n[[products]]\n"
-        + "name = \"Nail\"\n"
-        + "sku = 284758393\n"
-        + "color = \"gray\"\n";
+  let src = "# Sidra TOML v1.0.0 exhaustive test\n"
+    + "title = \"Sidra \\\"v1.0\\\"\\n\\t\\u0041\"\n"
+    + "literal = 'C:\\Users\\sidra\\raw'\n"
+    + "ml_basic = \"\"\"\nHello \\\n   World!\"\"\"\n"
+    + "ml_lit = '''\nline1\nline2'''\n"
+    + "int_dec = 1_000_000\n"
+    + "int_neg = -42\n"
+    + "int_hex = 0xdead_beef\n"
+    + "int_oct = 0o755\n"
+    + "int_bin = 0b1101_0110\n"
+    + "int_big = 9000000000000000000\n"
+    + "flt = 3.14159\n"
+    + "flt_exp = 6.626e-34\n"
+    + "flag_t = true\n"
+    + "flag_f = false\n"
+    + "created = 2026-12-28T21:00:00Z\n"
+    + "a.b.c = 99\n"
+    + "a.b.d = \"dotted\"\n"
+    + "inline_tbl = { host = \"localhost\", port = 8080, nested = { ok = true } }\n"
+    + "nums = [\n  10,\n  20, # comment\n  30,\n]\n"
+    + "\n[database]\n"
+    + "enabled = true\n"
+    + "ports = [8000, 8001, 8002]\n"
+    + "\"special.key\" = \"quoted\"\n"
+    + "\n[database.pool]\n"
+    + "max_conns = 64\n"
+    + "\n[[products]]\n"
+    + "name = \"Hammer\"\n"
+    + "sku = 738594937\n"
+    + "\n[[products]]\n"
+    + "name = \"Nail\"\n"
+    + "sku = 284758393\n"
+    + "color = \"gray\"\n";
 
-    let doc = parseTomlOk(src);
-    assertTrue(mustStr(doc, "title") == "Sidra \"v1.0\"\n\tA", "title escape");
-    assertTrue(mustStr(doc, "literal") == "C:\\Users\\sidra\\raw", "literal str");
-    assertTrue(mustStr(doc, "ml_basic") == "Hello World!", "ml_basic");
-    assertTrue(mustStr(doc, "ml_lit") == "line1\nline2", "ml_lit");
-    assertTrue(mustInt(doc, "int_dec") == 1000000, "int_dec");
-    assertTrue(mustInt(doc, "int_neg") == -42, "int_neg");
-    assertTrue(mustInt(doc, "int_hex") == 3735928559, "int_hex");
-    assertTrue(mustInt(doc, "int_oct") == 493, "int_oct");
-    assertTrue(mustInt(doc, "int_bin") == 214, "int_bin");
-    assertTrue(mustInt(doc, "int_big") == 9000000000000000000, "int_big");
-    let fv = mustFloat(doc, "flt");
-    assertTrue(fv > 3.14 && fv < 3.15, "flt");
-    let fe = mustFloat(doc, "flt_exp");
-    assertTrue(fe > 6.0e-34 && fe < 7.0e-34, "flt_exp");
-    assertTrue(mustBool(doc, "flag_t"), "flag_t");
-    assertTrue(!mustBool(doc, "flag_f"), "flag_f");
-    assertTrue(mustStr(doc, "created") == "2026-12-28T21:00:00Z", "created");
-    assertTrue(mustInt(doc, "a.b.c") == 99, "dotted int");
-    assertTrue(mustStr(doc, "a.b.d") == "dotted", "dotted str");
-    assertTrue(mustStr(doc, "inline_tbl.host") == "localhost", "inline host");
-    assertTrue(mustInt(doc, "inline_tbl.port") == 8080, "inline port");
-    assertTrue(mustBool(doc, "inline_tbl.nested.ok"), "inline nested");
-    assertTrue(mustLen(doc, "nums") == 3, "nums len");
-    assertTrue(mustInt(doc, "nums.0") == 10 && mustInt(doc, "nums.2") == 30, "nums elems");
-    assertTrue(mustBool(doc, "database.enabled"), "db enabled");
-    assertTrue(mustInt(doc, "database.ports.1") == 8001, "db ports");
-    assertTrue(mustInt(doc, "database.pool.max_conns") == 64, "db pool");
-    assertTrue(mustLen(doc, "products") == 2, "products len");
-    assertTrue(mustStr(doc, "products.0.name") == "Hammer", "p0 name");
-    assertTrue(mustInt(doc, "products.0.sku") == 738594937, "p0 sku");
-    assertTrue(mustStr(doc, "products.1.name") == "Nail", "p1 name");
-    assertTrue(mustStr(doc, "products.1.color") == "gray", "p1 color");
+  let doc = parseTomlOk(src);
+  assertTrue(tStr(doc, "title") == "Sidra \"v1.0\"\n\tA", "title escape");
+  assertTrue(tStr(doc, "literal") == "C:\\Users\\sidra\\raw", "literal str");
+  assertTrue(tStr(doc, "ml_basic") == "Hello World!", "ml_basic");
+  assertTrue(tStr(doc, "ml_lit") == "line1\nline2", "ml_lit");
+  assertTrue(tInt(doc, "int_dec") == 1000000, "int_dec");
+  assertTrue(tInt(doc, "int_neg") == -42, "int_neg");
+  assertTrue(tInt(doc, "int_hex") == 3735928559, "int_hex");
+  assertTrue(tInt(doc, "int_oct") == 493, "int_oct");
+  assertTrue(tInt(doc, "int_bin") == 214, "int_bin");
+  assertTrue(tInt(doc, "int_big") == 9000000000000000000, "int_big");
+  let fv = tFloat(doc, "flt");
+  assertTrue(fv > 3.14 && fv < 3.15, "flt");
+  let fe = tFloat(doc, "flt_exp");
+  assertTrue(fe > 6.0e-34 && fe < 7.0e-34, "flt_exp");
+  assertTrue(tBool(doc, "flag_t"), "flag_t");
+  assertTrue(!tBool(doc, "flag_f"), "flag_f");
+  assertTrue(tStr(doc, "created") == "2026-12-28T21:00:00Z", "created");
+  assertTrue(tInt(doc, "a.b.c") == 99, "dotted int");
+  assertTrue(tStr(doc, "a.b.d") == "dotted", "dotted str");
+  assertTrue(tStr(doc, "inline_tbl.host") == "localhost", "inline host");
+  assertTrue(tInt(doc, "inline_tbl.port") == 8080, "inline port");
+  assertTrue(tBool(doc, "inline_tbl.nested.ok"), "inline nested");
+  assertTrue(tLen(doc, "nums") == 3, "nums len");
+  assertTrue(tInt(doc, "nums.0") == 10 && tInt(doc, "nums.2") == 30, "nums elems");
+  assertTrue(tBool(doc, "database.enabled"), "db enabled");
+  assertTrue(tInt(doc, "database.ports.1") == 8001, "db ports");
+  assertTrue(tInt(doc, "database.pool.max_conns") == 64, "db pool");
+  assertTrue(tLen(doc, "products") == 2, "products len");
+  assertTrue(tStr(doc, "products.0.name") == "Hammer", "p0 name");
+  assertTrue(tInt(doc, "products.0.sku") == 738594937, "p0 sku");
+  assertTrue(tStr(doc, "products.1.name") == "Nail", "p1 name");
+  assertTrue(tStr(doc, "products.1.color") == "gray", "p1 color");
 
-    // Strict TOML v1.0.0 rejection tests
-    parseTomlErr("a = 1\na = 2\n", "duplicate key");
-    parseTomlErr("[t]\na = 1\n[t]\nb = 2\n", "duplicate table");
-    parseTomlErr("a = 01\n", "leading zero");
-    parseTomlErr("a = \"unterminated\n", "unterminated str");
-    parseTomlErr("a = { x = 1 }\na.y = 2\n", "mutate inline table");
-    print("PASS: TOML v1.0.0 exhaustive spec tests\n")
+  parseTomlErr("a = 1\na = 2\n", "duplicate key");
+  parseTomlErr("[t]\na = 1\n[t]\nb = 2\n", "duplicate table");
+  parseTomlErr("a = 01\n", "leading zero");
+  parseTomlErr("a = \"unterminated\n", "unterminated str");
+  parseTomlErr("a = { x = 1 }\na.y = 2\n", "mutate inline table");
+  print("PASS: Official toml.sdr v0.3.0 TOML v1.0.0 spec tests\n")
 }
 
 def testYamlSpec(): Void = {
-    let src = "%YAML 1.2\n---\n"
-        + "# Kubernetes-style YAML 1.2 test\n"
-        + "apiVersion: apps/v1\n"
-        + "kind: Deployment\n"
-        + "defaults: &base\n"
-        + "  retries: 3\n"
-        + "  timeout: 1.5\n"
-        + "  enabled: true\n"
-        + "  empty: null\n"
-        + "  tilde: ~\n"
-        + "service:\n"
-        + "  <<: *base\n"
-        + "  name: sidra-api\n"
-        + "  retries: 5\n"
-        + "  hex_val: 0xff\n"
-        + "  oct_val: 0o77\n"
-        + "  ports: [8080, 9090]\n"
-        + "  labels: { env: prod, tier: \"edge\\n1\" }\n"
-        + "  sq: 'it''s ok'\n"
-        + "  lit: |-\n"
-        + "    line one\n"
-        + "    line two\n"
-        + "  folded: >-\n"
-        + "    hello\n"
-        + "    world\n"
-        + "  items:\n"
-        + "    - id: 1\n"
-        + "      role: leader\n"
-        + "    - id: 2\n"
-        + "      role: follower\n"
-        + "...\n";
+  let src = "%YAML 1.2\n---\n"
+    + "# Kubernetes-style YAML 1.2 test\n"
+    + "apiVersion: apps/v1\n"
+    + "kind: Deployment\n"
+    + "defaults: &base\n"
+    + "  retries: 3\n"
+    + "  timeout: 1.5\n"
+    + "  enabled: true\n"
+    + "  empty: null\n"
+    + "  tilde: ~\n"
+    + "service:\n"
+    + "  <<: *base\n"
+    + "  name: sidra-api\n"
+    + "  retries: 5\n"
+    + "  hex_val: 0xff\n"
+    + "  oct_val: 0o77\n"
+    + "  ports: [8080, 9090]\n"
+    + "  labels: { env: prod, tier: \"edge\\n1\" }\n"
+    + "  sq: 'it''s ok'\n"
+    + "  lit: |-\n"
+    + "    line one\n"
+    + "    line two\n"
+    + "  folded: >-\n"
+    + "    hello\n"
+    + "    world\n"
+    + "  items:\n"
+    + "    - id: 1\n"
+    + "      role: leader\n"
+    + "    - id: 2\n"
+    + "      role: follower\n"
+    + "...\n";
 
-    let doc = parseYamlOk(src);
-    assertTrue(mustStr(doc, "apiVersion") == "apps/v1", "apiVersion");
-    assertTrue(mustStr(doc, "kind") == "Deployment", "kind");
-    assertTrue(mustStr(doc, "service.name") == "sidra-api", "service.name");
-    assertTrue(mustInt(doc, "service.retries") == 5, "merge override retries");
-    assertTrue(mustBool(doc, "service.enabled"), "merge inherited bool");
-    let to = mustFloat(doc, "service.timeout");
-    assertTrue(to > 1.4 && to < 1.6, "merge inherited float");
-    assertTrue(mustInt(doc, "service.hex_val") == 255, "yaml hex");
-    assertTrue(mustInt(doc, "service.oct_val") == 63, "yaml oct");
-    assertTrue(mustLen(doc, "service.ports") == 2, "ports len");
-    assertTrue(mustInt(doc, "service.ports.1") == 9090, "ports.1");
-    assertTrue(mustStr(doc, "service.labels.env") == "prod", "flow map env");
-    assertTrue(mustStr(doc, "service.labels.tier") == "edge\n1", "flow map escape");
-    assertTrue(mustStr(doc, "service.sq") == "it's ok", "sq escape");
-    assertTrue(mustStr(doc, "service.lit") == "line one\nline two", "literal block");
-    assertTrue(mustStr(doc, "service.folded") == "hello world", "folded block");
-    assertTrue(mustLen(doc, "service.items") == 2, "items len");
-    assertTrue(mustInt(doc, "service.items.0.id") == 1, "item 0 id");
-    assertTrue(mustStr(doc, "service.items.1.role") == "follower", "item 1 role");
-    match resolvePath(doc, "defaults.empty") {
-        Some(idx) -> assertTrue(nodeKindOf(doc, idx) == KNull, "null kind"),
-        None -> panic("missing defaults.empty"),
-    };
-    match resolvePath(doc, "defaults.tilde") {
-        Some(idx) -> assertTrue(nodeKindOf(doc, idx) == KNull, "tilde kind"),
-        None -> panic("missing defaults.tilde"),
-    };
-    print("PASS: YAML 1.2 exhaustive spec tests\n")
+  let doc = parseYamlOk(src);
+  assertTrue(yStr(doc, "apiVersion") == "apps/v1", "apiVersion");
+  assertTrue(yStr(doc, "kind") == "Deployment", "kind");
+  assertTrue(yStr(doc, "service.name") == "sidra-api", "service.name");
+  assertTrue(yInt(doc, "service.retries") == 5, "merge override retries");
+  assertTrue(yBool(doc, "service.enabled"), "merge inherited bool");
+  let to = yFloat(doc, "service.timeout");
+  assertTrue(to > 1.4 && to < 1.6, "merge inherited float");
+  assertTrue(yInt(doc, "service.hex_val") == 255, "yaml hex");
+  assertTrue(yInt(doc, "service.oct_val") == 63, "yaml oct");
+  assertTrue(yLen(doc, "service.ports") == 2, "ports len");
+  assertTrue(yInt(doc, "service.ports.1") == 9090, "ports.1");
+  assertTrue(yStr(doc, "service.labels.env") == "prod", "flow map env");
+  assertTrue(yStr(doc, "service.labels.tier") == "edge\n1", "flow map escape");
+  assertTrue(yStr(doc, "service.sq") == "it's ok", "sq escape");
+  assertTrue(yStr(doc, "service.lit") == "line one\nline two", "literal block");
+  assertTrue(yStr(doc, "service.folded") == "hello world", "folded block");
+  assertTrue(yLen(doc, "service.items") == 2, "items len");
+  assertTrue(yInt(doc, "service.items.0.id") == 1, "item 0 id");
+  assertTrue(yStr(doc, "service.items.1.role") == "follower", "item 1 role");
+  match yamlResolve(doc, "defaults.empty") {
+    Some(idx) -> assertTrue(yamlKind(doc, idx) == KNull, "null kind"),
+    None -> panic("missing defaults.empty"),
+  };
+  match yamlResolve(doc, "defaults.tilde") {
+    Some(idx) -> assertTrue(yamlKind(doc, idx) == KNull, "tilde kind"),
+    None -> panic("missing defaults.tilde"),
+  };
+  print("PASS: Official yaml.sdr v0.3.0 YAML 1.2 spec tests\n")
 }
 
 def main(): Void = {
-    testTomlSpec();
-    testYamlSpec()
+  testTomlSpec();
+  testYamlSpec()
 }

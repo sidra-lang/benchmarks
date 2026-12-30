@@ -137,14 +137,18 @@ def build_harness() -> None:
 def build_sidra() -> dict:
     info = {}
     sidra_bin = os.environ.get("SIDRA_BIN") or shutil.which("sidra") or "sidra"
-    # 1. Z3 verification with zero-orphan check
-    for name in ("bench_toml.sdr", "bench_yaml.sdr"):
-        p = run_cmd([sidra_bin, "verify", "--check-wired", "--src-root", "src", f"src/{name}"], cwd=SIDRA_DIR)
-        info[f"verify_{name}"] = p.stdout.strip().splitlines()[-1] if p.stdout.strip() else "OK"
+    # 0. Fetch pinned official `toml.sdr` v0.3.0 & `yaml.sdr` v0.3.0 packages
+    run_cmd([sidra_bin, "fetch"], cwd=SIDRA_DIR)
 
-    # 2. Exhaustive TOML v1.0.0 & YAML 1.2 compliance tests
-    pt = run_cmd([sidra_bin, "run", "--src-root", "src", "tests/spec_tests.sdr"], cwd=SIDRA_DIR)
-    info["spec_tests"] = pt.stdout.strip().splitlines()
+    # 1. Z3 verification on benchmark entrypoints & official packages
+    for name in ("bench_toml.sdr", "bench_yaml.sdr"):
+        p = run_cmd([sidra_bin, "verify", f"src/{name}"], cwd=SIDRA_DIR)
+        out_lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
+        info[f"verify_{name}"] = out_lines[-1] if out_lines else "OK"
+
+    # 2. Spec smoke tests against official `toml` & `yaml` packages
+    pt = run_cmd([sidra_bin, "run", "tests/spec_tests.sdr"], cwd=SIDRA_DIR)
+    info["spec_tests"] = [ln.strip() for ln in pt.stdout.splitlines() if ln.strip()]
 
     # 3. Release builds with L1/L2 effect tier report
     for key, src in (("sidra_toml", "src/bench_toml.sdr"), ("sidra_yaml", "src/bench_yaml.sdr")):
@@ -288,7 +292,7 @@ def format_summary_md(payload: dict, toml_order: list, yaml_order: list) -> str:
         f"| **Runner / OS** | `{payload.get('runner') or payload['os']}` (`{payload['os']}`) |",
         f"| **CPU** | `{payload['cpu']}` |",
         f"| **Protocol** | Isolated C `vfork() + execvp() + wait4()`, `{payload['runs']}`-run ABBA interleaved median, `100%` byte-for-byte stdout parity |",
-        f"| **Sidra** | {fmt_ver(v.get('sidra_raw') or v.get('sidra', ''), v.get('sidra_sha', ''), '`-O3 --single-cgu`')} |",
+        f"| **Sidra** | {fmt_ver(v.get('sidra_raw') or v.get('sidra', ''), v.get('sidra_sha', ''), '`-O3 --single-cgu`, official `toml.sdr v0.3.0` / `yaml.sdr v0.3.0`')} |",
         f"| **Grace** | {fmt_ver(v.get('grace_raw') or v.get('grace', ''), v.get('grace_sha', ''), '`--release`')} |",
         f"| **C++** | {fmt_ver(v.get('clang_raw') or 'clang++', '', '`-O3`, `toml++` / `rapidyaml 0.16`')} |",
         f"| **Zig** | {fmt_ver(v.get('zig_raw') or v.get('zig', ''), '', '`-OReleaseFast`, `zig-toml` / `kubkon/zig-yaml`')} |",
@@ -326,7 +330,7 @@ def format_summary_md(payload: dict, toml_order: list, yaml_order: list) -> str:
             )
         lines.append("")
 
-    lines.append("### Verification & Parity Gate")
+    lines.append("### Verification & Official Compliance Gate")
     lines.append("")
     if sv.get("verify_bench_toml.sdr"):
         lines.append(f"- **Z3 TOML**: `{sv['verify_bench_toml.sdr']}`")
@@ -334,6 +338,11 @@ def format_summary_md(payload: dict, toml_order: list, yaml_order: list) -> str:
         lines.append(f"- **Z3 YAML**: `{sv['verify_bench_yaml.sdr']}`")
     for line in sv.get("spec_tests", []):
         lines.append(f"- **Spec Suite**: `{line}`")
+    comp = payload.get("compliance", {})
+    if comp.get("toml_test"):
+        lines.append(f"- **Official BurntSushi `toml-test` v2.2.0 (`-toml=1.0`)**: `{comp['toml_test']}`")
+    if comp.get("yaml_test_suite"):
+        lines.append(f"- **Official `yaml-test-suite` (`data` branch)**: `{comp['yaml_test_suite']}`")
     sample_out = payload["toml"]["sidra"].get("stdout", "")
     lines.append(f"- **Byte-for-Byte Parity**: `PASS` across all implementations (`{sample_out}`)")
     lines.append("")
@@ -350,6 +359,8 @@ def main() -> None:
     ap.add_argument("--json", type=str, default=None, help="Output JSON path")
     ap.add_argument("--csv", type=str, default=None, help="Output CSV path")
     ap.add_argument("--summary-md", type=str, default=None, help="Write Markdown summary table to file")
+    ap.add_argument("--toml-test-summary", type=str, default="", help="Optional official toml-test pass summary")
+    ap.add_argument("--yaml-suite-summary", type=str, default="", help="Optional official yaml-test-suite pass summary")
     args = ap.parse_args()
     if args.quick:
         args.runs = 3
@@ -380,7 +391,7 @@ def main() -> None:
 
     # Discover all available prebuilt / freshly built binaries
     toml_candidates = [
-        ("sidra", f"Sidra {s_ver} (8B tape)", BIN / "sidra_toml"),
+        ("sidra", f"Sidra {s_ver} (toml.sdr v0.3.0)", BIN / "sidra_toml"),
         ("grace", f"Grace {g_ver} (std.toml)", BIN / "grace_toml_nat" if (BIN / "grace_toml_nat").exists() else BIN / "grace_toml"),
         ("zig", f"Zig {z_ver} (zig-toml)", BIN / "zig_toml"),
         ("cpp", "C++ (toml++)", BIN / "cpp_toml"),
@@ -388,7 +399,7 @@ def main() -> None:
         ("rust", f"Rust {r_ver} (toml 0.8)", BIN / "rust_toml"),
     ]
     yaml_candidates = [
-        ("sidra", f"Sidra {s_ver} (8B tape)", BIN / "sidra_yaml"),
+        ("sidra", f"Sidra {s_ver} (yaml.sdr v0.3.0)", BIN / "sidra_yaml"),
         ("grace", f"Grace {g_ver} (std.yaml)", BIN / "grace_yaml_nat" if (BIN / "grace_yaml_nat").exists() else BIN / "grace_yaml"),
         ("cpp", "C++ (rapidyaml 0.16)", BIN / "cpp_yaml"),
         ("zig", f"Zig {z_ver} (zig-yaml)", BIN / "zig_yaml"),
@@ -436,6 +447,10 @@ def main() -> None:
             "yaml_sha256": sha256_file(yaml_corpus),
         },
         "sidra_verification": sidra_info,
+        "compliance": {
+            "toml_test": args.toml_test_summary or os.environ.get("TOML_TEST_SUMMARY", ""),
+            "yaml_test_suite": args.yaml_suite_summary or os.environ.get("YAML_SUITE_SUMMARY", ""),
+        },
         "toml": toml_res,
         "yaml": yaml_res,
     }

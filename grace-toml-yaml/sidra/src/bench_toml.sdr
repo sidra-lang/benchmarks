@@ -1,95 +1,85 @@
-// Pure Sidra TOML v1.0.0 End-to-End Read + Parse + Query Benchmark
+// Pure Sidra TOML v1.0.0 End-to-End Benchmark (using official `sidra-lang/toml.sdr` v0.3.0)
 use sys.env.args
 use sys.fs.mmapBytes
 use sys.io.{print, eprintLn}
 use sys.proc.exit
 use sys.time.monotonicNanos
 use std.eff.{Fail, runFail, failFromResult}
-use tape.{
-    CfgDoc, QueryOut, runQueryOut, resolvePath, emitNodeStr,
-    getPathInt, getPathBool, getPathLen
+use toml.{
+  parseDoc, QueryOut, runQueryOut,
+  emitPathStr, getPathInt, getPathBool, getPathLen
 }
-use toml_parser.parseToml
-
-def emitPathStr(doc: CfgDoc, path: String): Void / {QueryOut, Fail String} =
-    match resolvePath(doc, path) {
-        Some(idx) -> emitNodeStr(doc, idx),
-        None -> Fail.fail(f"missing path: {path}"),
-    }
 
 def runBench(path: String, showPure: Bool): String / Fail String = {
-    let raw = failFromResult(mmapBytes(path));
-    let t0 = monotonicNanos();
-    let doc = parseToml(raw);
-    let t1 = monotonicNanos();
-    if (showPure) {
-        let pureMs = intToFloat(t1 - t0) / 1000000.0;
-        eprintLn(f"pure_ms={pureMs}")
-    };
-    let count = getPathLen(doc, "services");
-    let ver = getPathInt(doc, "version");
-    let s0Port = getPathInt(doc, "services.0.port");
-    let s0Tls = if (getPathBool(doc, "services.0.tls")) 1 else 0;
-    let smPort = getPathInt(doc, "services.24999.port");
-    let smW = getPathInt(doc, "services.24999.workers");
-    let slPort = getPathInt(doc, "services.49999.port");
-    let slTls = if (getPathBool(doc, "services.49999.tls")) 1 else 0;
-    runQueryOut(() -> {
-        QueryOut.text("ok count=");
-        QueryOut.num(count);
-        QueryOut.text(" title=");
-        emitPathStr(doc, "title");
-        QueryOut.text(" ver=");
-        QueryOut.num(ver);
-        QueryOut.text(" s0=");
-        emitPathStr(doc, "services.0.name");
-        QueryOut.byte(58);
-        QueryOut.num(s0Port);
-        QueryOut.byte(58);
-        QueryOut.num(s0Tls);
-        QueryOut.byte(58);
-        emitPathStr(doc, "services.0.tags.0");
-        QueryOut.text(" s24999=");
-        emitPathStr(doc, "services.24999.name");
-        QueryOut.byte(58);
-        QueryOut.num(smPort);
-        QueryOut.byte(58);
-        QueryOut.num(smW);
-        QueryOut.byte(58);
-        emitPathStr(doc, "services.24999.tags.1");
-        QueryOut.text(" s49999=");
-        emitPathStr(doc, "services.49999.name");
-        QueryOut.byte(58);
-        QueryOut.num(slPort);
-        QueryOut.byte(58);
-        QueryOut.num(slTls);
-        QueryOut.byte(58);
-        emitPathStr(doc, "services.49999.region");
-        QueryOut.byte(58);
-        emitPathStr(doc, "services.49999.tags.1");
-        QueryOut.byte(10)
-    })
+  let raw = failFromResult(mmapBytes(path));
+  let t0 = monotonicNanos();
+  let doc = parseDoc(raw);
+  let t1 = monotonicNanos();
+  if (showPure) {
+    let pureMs = intToFloat(t1 - t0) / 1000000.0;
+    eprintLn(f"pure_ms={pureMs}")
+  };
+  let count = getPathLen(doc, "services");
+  let ver = getPathInt(doc, "version");
+  let s0Port = getPathInt(doc, "services.0.port");
+  let s0Tls = if (getPathBool(doc, "services.0.tls")) 1 else 0;
+  let smPort = getPathInt(doc, "services.24999.port");
+  let smW = getPathInt(doc, "services.24999.workers");
+  let slPort = getPathInt(doc, "services.49999.port");
+  let slTls = if (getPathBool(doc, "services.49999.tls")) 1 else 0;
+  runQueryOut(() -> {
+    QueryOut.text("ok count=");
+    QueryOut.num(count);
+    QueryOut.text(" title=");
+    emitPathStr(doc, "title");
+    QueryOut.text(" ver=");
+    QueryOut.num(ver);
+    QueryOut.text(" s0=");
+    emitPathStr(doc, "services.0.name");
+    QueryOut.byte(58);
+    QueryOut.num(s0Port);
+    QueryOut.byte(58);
+    QueryOut.num(s0Tls);
+    QueryOut.byte(58);
+    emitPathStr(doc, "services.0.tags.0");
+    QueryOut.text(" s24999=");
+    emitPathStr(doc, "services.24999.name");
+    QueryOut.byte(58);
+    QueryOut.num(smPort);
+    QueryOut.byte(58);
+    QueryOut.num(smW);
+    QueryOut.byte(58);
+    emitPathStr(doc, "services.24999.tags.1");
+    QueryOut.text(" s49999=");
+    emitPathStr(doc, "services.49999.name");
+    QueryOut.byte(58);
+    QueryOut.num(slPort);
+    QueryOut.byte(58);
+    QueryOut.num(slTls);
+    QueryOut.byte(58);
+    emitPathStr(doc, "services.49999.region");
+    QueryOut.byte(58);
+    emitPathStr(doc, "services.49999.tags.1");
+    QueryOut.byte(10)
+  })
 }
 
-def main(): Void = {
-    let argv = args();
-    match argv {
-        Cons(_, Cons(path, rest)) -> {
-            let showPure = match rest {
-                Cons(flag, _) -> flag == "--pure",
-                Nil -> false,
-            };
-            match runFail(() -> runBench(path, showPure)) {
-                Ok(out) -> print(out),
-                Err(msg) -> {
-                    eprintLn(f"error: {msg}");
-                    exit(1)
-                },
-            }
-        },
-        _ -> {
-            eprintLn("usage: sidra_toml <path> [--pure]");
-            exit(2)
-        },
+def main(): Void = match args() {
+  Cons(_, Cons(path, rest)) -> {
+    let showPure = match rest {
+      Cons(flag, _) -> flag == "--pure",
+      Nil -> false,
+    };
+    match runFail(() -> runBench(path, showPure)) {
+      Ok(out) -> print(out),
+      Err(msg) -> {
+        eprintLn(f"error: {msg}");
+        exit(1)
+      },
     }
+  },
+  _ -> {
+    eprintLn("usage: sidra_toml <path> [--pure]");
+    exit(2)
+  },
 }

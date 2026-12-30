@@ -498,7 +498,7 @@ def build_html(data: dict) -> str:
   </div>
 
   <div class="footer">
-    <span class="foot-left">Isolated C wait4() · {runs}-run median · 8B flat-tape {simd_label} · Z3 verified</span>
+    <span class="foot-left">Isolated C wait4() · {runs}-run median · Official toml.sdr + yaml.sdr v0.3.0 · Z3 verified</span>
     <span class="foot-right">github.com/sidra-lang/benchmarks</span>
   </div>
 </div>
