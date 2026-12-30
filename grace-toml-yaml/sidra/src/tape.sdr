@@ -1,0 +1,778 @@
+// Compact 8-byte flat-tape DOM core (`MutArray Int`, 8 nodes per 64-byte cache line)
+// with Z3-verified bit-packing invariants, ADT query model, and L1/L2 algebraic effects.
+// Zero `unsafe`, zero raw `Ptr`, zero C FFI, zero hardcoded schemas.
+use std.bits.{trailingZeros}
+use std.bytes.{
+    Bytes, ImmBytes, bytesWithCap, bytesPushByte, bytesPushStr, bytesPushInt,
+    bytesPushImmSlice, bytesToString, bytesGet, bytesSliceToString,
+    immBytesLen, immBytesGet, immBytesReadI64Le,
+    immBytesSliceToString, immBytesEqStrAt
+}
+use std.eff.{Fail}
+use std.list.{listRev}
+use std.simd.{U8x16, simdLoadImmBytes, any, firstTrue, splat, (==~), (<~)}
+
+// ── Public ADT Model ─────────────────────────────────────────────────────────
+
+pub data NodeKind {
+    KNull,
+    KBool,
+    KInt,
+    KFloat,
+    KStr,
+    KDatetime,
+    KArray,
+    KTable,
+} : Eq
+
+pub data CfgValue {
+    VNull,
+    VBool(Bool),
+    VInt(Int),
+    VFloat(Float),
+    VStr(String),
+    VDatetime(String),
+    VArray(Int),
+    VTable(Int),
+}
+
+pub data QuerySeg {
+    SegKey(String),
+    SegIdx(Int),
+}
+
+pub effect QueryOut {
+    def text(s: String): Void
+    def slice(src: ImmBytes, off: Int, len: Int): Void
+    def num(n: Int): Void
+    def byte(c: Int): Void
+}
+
+// ── 64-bit Node Tag Constants (4-bit tag in bits 28..31) ─────────────────────
+
+pub def TAG_NULL(): Int = 0
+pub def TAG_BOOL(): Int = 1
+pub def TAG_INT_INL(): Int = 2
+pub def TAG_INT_POOL(): Int = 3
+pub def TAG_FLOAT_POOL(): Int = 4
+pub def TAG_STR_INL(): Int = 5
+pub def TAG_STR_EXTRA(): Int = 6
+pub def TAG_STR_ESC(): Int = 7
+pub def TAG_DATETIME(): Int = 8
+pub def TAG_ARRAY(): Int = 9
+pub def TAG_TABLE(): Int = 10
+pub def TAG_ARRAY_IDX(): Int = 11
+pub def TAG_TABLE_EXT(): Int = 12
+pub def TAG_ALIAS(): Int = 13
+
+// ── Z3-Verified Bit-Packing & Character Classification Kernels ───────────────
+
+pub verified def packMeta(keyOff: Int, keyLen: Int, tag: Int): Int
+    requires keyOff >= 0 && keyOff <= 8388607
+    requires keyLen >= 0 && keyLen <= 31
+    requires tag >= 0 && tag <= 15
+    ensures m ->
+        (m & 8388607) == keyOff
+        && ((m >>> 23) & 31) == keyLen
+        && ((m >>> 28) & 15) == tag
+        && (m >>> 32) == 0
+= keyOff | (keyLen << 23) | (tag << 28)
+
+pub verified def metaKeyOff(node: Int): Int
+    ensures r -> r >= 0 && r <= 8388607 && r == (node & 8388607)
+= node & 8388607
+
+pub verified def metaKeyLen(node: Int): Int
+    ensures r -> r >= 0 && r <= 31 && r == ((node >>> 23) & 31)
+= (node >>> 23) & 31
+
+pub verified def metaTag(node: Int): Int
+    ensures r -> r >= 0 && r <= 15 && r == ((node >>> 28) & 15)
+= (node >>> 28) & 15
+
+pub verified def packNode(meta: Int, payloadU32: Int): Int
+    requires meta >= 0 && meta <= 4294967295
+    ensures n ->
+        (n & 4294967295) == meta
+        && ((n >>> 32) & 4294967295) == (payloadU32 & 4294967295)
+= meta | (payloadU32 << 32)
+
+pub verified def nodePayloadU32(node: Int): Int
+    ensures r -> r >= 0 && r <= 4294967295 && r == (node >>> 32)
+= node >>> 32
+
+pub verified def nodePayloadI32(node: Int): Int
+    ensures r -> r >= -2147483648 && r <= 2147483647 && r == (node >> 32)
+= node >> 32
+
+pub verified def isInlineInt(v: Int): Bool
+    ensures ok -> ok <==> (v >= -2147483648 && v <= 2147483647)
+= v >= -2147483648 && v <= 2147483647
+
+pub verified def packStrPayload(strOff: Int, strLen: Int): Int
+    requires strOff >= 0 && strOff <= 8388607
+    requires strLen >= 0 && strLen <= 511
+    ensures p ->
+        (p & 8388607) == strOff
+        && ((p >>> 23) & 511) == strLen
+        && (p >>> 32) == 0
+= strOff | (strLen << 23)
+
+pub verified def strPayloadOff(payloadU32: Int): Int
+    ensures r -> r >= 0 && r <= 8388607 && r == (payloadU32 & 8388607)
+= payloadU32 & 8388607
+
+pub verified def strPayloadLen(payloadU32: Int): Int
+    ensures r -> r >= 0 && r <= 511 && r == ((payloadU32 >>> 23) & 511)
+= (payloadU32 >>> 23) & 511
+
+pub verified def isAsciiDigit(b: Int): Bool
+    ensures ok -> ok <==> (b >= 48 && b <= 57)
+= b >= 48 && b <= 57
+
+pub verified def hexNibble(b: Int): Int
+    ensures r ->
+        ((b >= 48 && b <= 57) ==> r == b - 48)
+        && ((b >= 65 && b <= 70) ==> r == b - 55)
+        && ((b >= 97 && b <= 102) ==> r == b - 87)
+        && (r >= -1 && r <= 15)
+= if (b >= 48 && b <= 57) b - 48
+  else if (b >= 65 && b <= 70) b - 55
+  else if (b >= 97 && b <= 102) b - 87
+  else -1
+
+// Z3-verified 8-byte SWAR (SIMD Within A Register) kernels for zero-overhead short-token lexing
+pub verified def swarHasZeroByte(w: Int): Int
+    ensures m ->
+        ((w & 255) == 0 ==> (m & 128) != 0)
+        && ((w & 255) != 0 ==> (m & 128) == 0)
+        && ((m & 9187201950435737471) == 0)
+= (w - 72340172838076673) & (~w) & (-9187201950435737472)
+
+pub verified def swarHasLess32(w: Int): Int
+    ensures m ->
+        (((w & 255) < 32) ==> (m & 128) != 0)
+        && (((w & 255) >= 32) ==> (m & 128) == 0)
+        && ((m & 9187201950435737471) == 0)
+= ((w & 9187201950435737471) - 2314885530818453536) & (~w) & (-9187201950435737472)
+
+pub verified def swarFirstHitByte(mask: Int): Int
+    requires mask != 0
+    ensures idx -> idx >= 0 && idx <= 7 && idx == (trailingZeros(mask) >>> 3)
+= trailingZeros(mask) >>> 3
+
+// ── Growable Int / Int32 Flat Buffers (Zero GC Scan) ─────────────────────────
+
+pub data IntBuf {
+    arr: Cell (MutArray Int),
+    len: Cell Int,
+    cap: Cell Int,
+}
+
+pub def intBufNew(initCap: Int): IntBuf = {
+    let c = if (initCap < 16) 16 else initCap;
+    IntBuf { arr: cell arrayNew(c, 0), len: cell 0, cap: cell c }
+}
+
+pub def intBufGrow(b: IntBuf, minCap: Int): Void = {
+    let oldCap = @(b.cap);
+    let newCap = for (c = oldCap) {
+        if (c < minCap) continue(c * 2) else c
+    };
+    let oldArr = @(b.arr);
+    let n = @(b.len);
+    let nextArr = arrayNew(newCap, 0);
+    let _ = for (i = 0) {
+        if (i < n) {
+            arraySet(nextArr, i, arrayGet(oldArr, i));
+            continue(i + 1)
+        } else ()
+    };
+    b.arr <- nextArr;
+    b.cap <- newCap
+}
+
+pub def intBufPush(b: IntBuf, v: Int): Int = {
+    let idx = @(b.len);
+    if (idx >= @(b.cap)) intBufGrow(b, idx + 1);
+    arraySet(@(b.arr), idx, v);
+    b.len <- idx + 1;
+    idx
+}
+
+pub def intBufGet(b: IntBuf, idx: Int): Int = arrayGet(@(b.arr), idx)
+pub def intBufSet(b: IntBuf, idx: Int, v: Int): Void = arraySet(@(b.arr), idx, v)
+pub def intBufLen(b: IntBuf): Int = @(b.len)
+
+pub data I32Buf {
+    arr: Cell (MutArray Int32),
+    len: Cell Int,
+    cap: Cell Int,
+}
+
+pub def i32BufNew(initCap: Int): I32Buf = {
+    let c = if (initCap < 16) 16 else initCap;
+    I32Buf { arr: cell arrayNew(c, 0i32), len: cell 0, cap: cell c }
+}
+
+pub def i32BufGrow(b: I32Buf, minCap: Int): Void = {
+    let oldCap = @(b.cap);
+    let newCap = for (c = oldCap) {
+        if (c < minCap) continue(c * 2) else c
+    };
+    let oldArr = @(b.arr);
+    let n = @(b.len);
+    let nextArr = arrayNew(newCap, 0i32);
+    let _ = for (i = 0) {
+        if (i < n) {
+            arraySet(nextArr, i, arrayGet(oldArr, i));
+            continue(i + 1)
+        } else ()
+    };
+    b.arr <- nextArr;
+    b.cap <- newCap
+}
+
+pub def i32BufPush(b: I32Buf, v: Int): Int = {
+    let idx = @(b.len);
+    if (idx >= @(b.cap)) i32BufGrow(b, idx + 1);
+    arraySet(@(b.arr), idx, intToI32(v));
+    b.len <- idx + 1;
+    idx
+}
+
+pub def i32BufGet(b: I32Buf, idx: Int): Int = i32ToInt(arrayGet(@(b.arr), idx))
+pub def i32BufSet(b: I32Buf, idx: Int, v: Int): Void = arraySet(@(b.arr), idx, intToI32(v))
+pub def i32BufLen(b: I32Buf): Int = @(b.len)
+
+// ── Compact 8-Byte Flat-Tape Document ────────────────────────────────────────
+//
+// `nodes`   : 8 bytes/node flat preorder tape (MutArray Int).
+// `nums`    : 64-bit Int overflow & IEEE-754 Float bits pool.
+// `extras`  : Packed (off:28 | len:28 | flags:8) for >8MiB / >30B keys / >511B strings / arena slices.
+// `arena`   : Decoded/unescaped strings & keys (only touched when escapes occur).
+// `arrMeta` : 3 Ints per indexed array: [endIdx, elemStart, elemCount].
+// `arrElems`: Flat Int32 element tape indices for indexed arrays (O(1) array indexing!).
+// `tblMeta` : 3 Ints per extended table: [endIdx, extHead, flags] (for out-of-order subtables / merges).
+// `extLinks`: 2 Ints per link: [childTapeIdx, nextLinkIdx] (1-based; 0 = end).
+
+pub data CfgDoc {
+    src: ImmBytes,
+    srcLen: Int,
+    nodes: MutArray Int,
+    nodeCount: Int,
+    nums: MutArray Int,
+    extras: MutArray Int,
+    arena: Bytes,
+    arrMeta: MutArray Int,
+    arrElems: MutArray Int32,
+    tblMeta: MutArray Int,
+    extLinks: MutArray Int,
+    lastWins: Bool,
+}
+
+// ── Extra Span Packing (up to 256 MiB offset, 256 MiB length, 8-bit flags) ──
+
+pub def EXTRA_FLAG_ARENA(): Int = 1
+pub def EXTRA_FLAG_ESC(): Int = 2
+
+pub def packExtra(off: Int, len: Int, flags: Int): Int =
+    (off & 268435455) | ((len & 268435455) << 28) | ((flags & 255) << 56)
+
+pub def extraOff(e: Int): Int = e & 268435455
+pub def extraLen(e: Int): Int = (e >>> 28) & 268435455
+pub def extraFlags(e: Int): Int = (e >>> 56) & 255
+
+// ── Zero-Allocation Slice Equality & Hashing on ImmBytes ─────────────────────
+
+pub def immSliceEq(src: ImmBytes, offA: Int, offB: Int, len: Int): Bool =
+    if (offA == offB) true
+    else if (len == 0) true
+    else {
+        let len8 = len - 8;
+        let ok8 = for (i = 0) {
+            if (i <= len8) {
+                if (immBytesReadI64Le(src, offA + i) != immBytesReadI64Le(src, offB + i)) false
+                else continue(i + 8)
+            } else true
+        };
+        if (!ok8) false
+        else {
+            let tailStart = (len >>> 3) << 3;
+            for (i = tailStart) {
+                if (i < len) {
+                    if (immBytesGet(src, offA + i) != immBytesGet(src, offB + i)) false
+                    else continue(i + 1)
+                } else true
+            }
+        }
+    }
+
+pub def immSliceHash(src: ImmBytes, off: Int, len: Int): Int =
+    if (len == 0) 0
+    else {
+        let b0 = immBytesGet(src, off);
+        let bLast = immBytesGet(src, off + len - 1);
+        let bMid = immBytesGet(src, off + (len >>> 1));
+        ((b0 * 31 + bLast) * 31 + bMid) * 31 + len
+    }
+
+// ── Fast NEON SIMD Scanners on ImmBytes ──────────────────────────────────────
+
+// Scan forward to '\n' (10) or '\r' (13) at 16 bytes/step via NEON U8x16
+pub def scanEolSimd(src: ImmBytes, n: Int, p0: Int): Int = {
+    let vLf: U8x16 = splat(10);
+    let vCr: U8x16 = splat(13);
+    let lim = n - 16;
+    let p1 = for (p = p0) {
+        if (p <= lim) {
+            let v: U8x16 = simdLoadImmBytes(src, p);
+            let m = (v ==~ vLf) | (v ==~ vCr);
+            if (any(m)) p + firstTrue(m)
+            else continue(p + 16)
+        } else p
+    };
+    for (p = p1) {
+        if (p < n) {
+            let c = immBytesGet(src, p);
+            if (c == 10 || c == 13) p else continue(p + 1)
+        } else n
+    }
+}
+
+// Scan forward inside double-quoted string to '"' (34), '\\' (92), or control char (< 32)
+pub def scanDqSimd(src: ImmBytes, n: Int, p0: Int): Int = {
+    let vQ: U8x16 = splat(34);
+    let vBs: U8x16 = splat(92);
+    let vCtrl: U8x16 = splat(32);
+    let lim = n - 16;
+    let p1 = for (p = p0) {
+        if (p <= lim) {
+            let v: U8x16 = simdLoadImmBytes(src, p);
+            let m = (v ==~ vQ) | (v ==~ vBs) | (v <~ vCtrl);
+            if (any(m)) p + firstTrue(m)
+            else continue(p + 16)
+        } else p
+    };
+    for (p = p1) {
+        if (p < n) {
+            let c = immBytesGet(src, p);
+            if (c == 34 || c == 92 || c < 32) p else continue(p + 1)
+        } else n
+    }
+}
+
+// Scan forward inside single-quoted string to '\'' (39) or control char (< 32, excluding tab 9)
+pub def scanSqSimd(src: ImmBytes, n: Int, p0: Int): Int = {
+    let vQ: U8x16 = splat(39);
+    let vLf: U8x16 = splat(10);
+    let vCr: U8x16 = splat(13);
+    let lim = n - 16;
+    let p1 = for (p = p0) {
+        if (p <= lim) {
+            let v: U8x16 = simdLoadImmBytes(src, p);
+            let m = (v ==~ vQ) | (v ==~ vLf) | (v ==~ vCr);
+            if (any(m)) p + firstTrue(m)
+            else continue(p + 16)
+        } else p
+    };
+    for (p = p1) {
+        if (p < n) {
+            let c = immBytesGet(src, p);
+            if (c == 39 || c == 10 || c == 13) p else continue(p + 1)
+        } else n
+    }
+}
+
+// ── Fast Decimal Float Parser (zero allocation, IEEE-754) ────────────────────
+
+def pow10Small(e: Int): Float = match e {
+    0 -> 1.0,
+    1 -> 10.0,
+    2 -> 100.0,
+    3 -> 1000.0,
+    4 -> 10000.0,
+    5 -> 100000.0,
+    6 -> 1000000.0,
+    7 -> 10000000.0,
+    8 -> 100000000.0,
+    9 -> 1000000000.0,
+    10 -> 10000000000.0,
+    11 -> 100000000000.0,
+    12 -> 1000000000000.0,
+    13 -> 10000000000000.0,
+    14 -> 100000000000000.0,
+    15 -> 1000000000000000.0,
+    16 -> 10000000000000000.0,
+    17 -> 100000000000000000.0,
+    18 -> 1000000000000000000.0,
+    19 -> 1.0e19,
+    20 -> 1.0e20,
+    21 -> 1.0e21,
+    _ -> 1.0e22,
+}
+
+def scalePow10(v: Float, exp10: Int): Float =
+    if (exp10 == 0) v
+    else if (exp10 > 0) {
+        for (x = v, e = exp10) {
+            if (e >= 22) continue(x * 1.0e22, e - 22)
+            else if (e >= 8) continue(x * 1.0e8, e - 8)
+            else if (e >= 4) continue(x * 1.0e4, e - 4)
+            else if (e >= 1) continue(x * 10.0, e - 1)
+            else x
+        }
+    } else {
+        for (x = v, e = -exp10) {
+            if (e >= 22) continue(x / 1.0e22, e - 22)
+            else if (e >= 8) continue(x / 1.0e8, e - 8)
+            else if (e >= 4) continue(x / 1.0e4, e - 4)
+            else if (e >= 1) continue(x / 10.0, e - 1)
+            else x
+        }
+    }
+
+// Parse valid decimal float slice `src[start .. end)` (ignoring '_' if `allowUnderscore`).
+pub def parseFloatSlice(src: ImmBytes, start: Int, end: Int, allowUnderscore: Bool): Float = {
+    let neg = start < end && immBytesGet(src, start) == 45;
+    let p0 = if (start < end && (immBytesGet(src, start) == 45 || immBytesGet(src, start) == 43)) start + 1 else start;
+    // Accumulate up to 18 significant decimal digits
+    let (mant, digits, fracDigits, afterFrac) = for (p = p0, m = 0, d = 0, fd = 0, inFrac = false) {
+        if (p < end) {
+            let c = immBytesGet(src, p);
+            if (isAsciiDigit(c)) {
+                if (d < 18) {
+                    let nextFd = if (inFrac) fd + 1 else fd;
+                    continue(p + 1, m * 10 + (c - 48), d + 1, nextFd, inFrac)
+                } else {
+                    let nextFd = if (inFrac) fd else fd - 1;
+                    continue(p + 1, m, d, nextFd, inFrac)
+                }
+            } else if (c == 46) {
+                continue(p + 1, m, d, fd, true)
+            } else if (allowUnderscore && c == 95) {
+                continue(p + 1, m, d, fd, inFrac)
+            } else (m, d, fd, p)
+        } else (m, d, fd, p)
+    };
+    let expVal = if (afterFrac < end && (immBytesGet(src, afterFrac) == 101 || immBytesGet(src, afterFrac) == 69)) {
+        let ep0 = afterFrac + 1;
+        let eneg = ep0 < end && immBytesGet(src, ep0) == 45;
+        let ep1 = if (ep0 < end && (immBytesGet(src, ep0) == 45 || immBytesGet(src, ep0) == 43)) ep0 + 1 else ep0;
+        let ev = for (p = ep1, acc = 0) {
+            if (p < end) {
+                let c = immBytesGet(src, p);
+                if (isAsciiDigit(c)) {
+                    let next = if (acc < 10000) acc * 10 + (c - 48) else acc;
+                    continue(p + 1, next)
+                } else if (allowUnderscore && c == 95) continue(p + 1, acc)
+                else acc
+            } else acc
+        };
+        if (eneg) -ev else ev
+    } else 0;
+    let totalExp = expVal - fracDigits;
+    let base = intToFloat(mant);
+    let scaled = if (totalExp >= 0 && totalExp <= 22) base * pow10Small(totalExp)
+        else if (totalExp < 0 && totalExp >= -22) base / pow10Small(-totalExp)
+        else scalePow10(base, totalExp);
+    if (neg) -scaled else scaled
+}
+
+// ── General DOM Inspection & Dotted-Path Query Engine ────────────────────────
+
+pub def nodeEndIdx(doc: CfgDoc, idx: Int): Int = {
+    let n = arrayGet(doc.nodes, idx);
+    let tag = metaTag(n);
+    if (tag == TAG_ARRAY() || tag == TAG_TABLE()) nodePayloadU32(n)
+    else if (tag == TAG_ARRAY_IDX()) {
+        let aid = nodePayloadU32(n);
+        arrayGet(doc.arrMeta, aid * 3)
+    } else if (tag == TAG_TABLE_EXT()) {
+        let tid = nodePayloadU32(n);
+        arrayGet(doc.tblMeta, tid * 3)
+    } else idx + 1
+}
+
+pub def resolveAlias(doc: CfgDoc, idx: Int): Int =
+    for (cur = idx, hops = 0) {
+        if (hops < 32 && cur >= 0 && cur < doc.nodeCount) {
+            let n = arrayGet(doc.nodes, cur);
+            if (metaTag(n) == TAG_ALIAS()) continue(nodePayloadU32(n), hops + 1)
+            else cur
+        } else cur
+    }
+
+pub def nodeKindOf(doc: CfgDoc, rawIdx: Int): NodeKind = {
+    let idx = resolveAlias(doc, rawIdx);
+    let tag = metaTag(arrayGet(doc.nodes, idx));
+    if (tag == TAG_NULL()) KNull
+    else if (tag == TAG_BOOL()) KBool
+    else if (tag == TAG_INT_INL() || tag == TAG_INT_POOL()) KInt
+    else if (tag == TAG_FLOAT_POOL()) KFloat
+    else if (tag == TAG_DATETIME()) KDatetime
+    else if (tag == TAG_ARRAY() || tag == TAG_ARRAY_IDX()) KArray
+    else if (tag == TAG_TABLE() || tag == TAG_TABLE_EXT()) KTable
+    else KStr
+}
+
+pub def nodeKeyEqStr(doc: CfgDoc, idx: Int, key: String): Bool = {
+    let n = arrayGet(doc.nodes, idx);
+    let klen = metaKeyLen(n);
+    let wantLen = strLen(key);
+    if (klen < 31) {
+        if (klen != wantLen) false
+        else immBytesEqStrAt(doc.src, metaKeyOff(n), key)
+    } else {
+        let e = arrayGet(doc.extras, metaKeyOff(n));
+        let elen = extraLen(e);
+        if (elen != wantLen) false
+        else {
+            let eoff = extraOff(e);
+            if ((extraFlags(e) & EXTRA_FLAG_ARENA()) != 0) {
+                for (i = 0) {
+                    if (i < elen) {
+                        if (bytesGet(doc.arena, eoff + i) != strByteAt(key, i)) false
+                        else continue(i + 1)
+                    } else true
+                }
+            } else immBytesEqStrAt(doc.src, eoff, key)
+        }
+    }
+}
+
+pub def tableFindKey(doc: CfgDoc, rawTblIdx: Int, key: String): Option Int = {
+    let tblIdx = resolveAlias(doc, rawTblIdx);
+    let n = arrayGet(doc.nodes, tblIdx);
+    let tag = metaTag(n);
+    if (tag != TAG_TABLE() && tag != TAG_TABLE_EXT()) None
+    else {
+        let endIdx = nodeEndIdx(doc, tblIdx);
+        let inlineHit = for (p = tblIdx + 1, found = -1) {
+            if (p < endIdx) {
+                let nextP = nodeEndIdx(doc, p);
+                if (nodeKeyEqStr(doc, p, key)) {
+                    if (doc.lastWins) continue(nextP, p)
+                    else p
+                } else continue(nextP, found)
+            } else found
+        };
+        let hit = if (tag == TAG_TABLE_EXT()) {
+            let tid = nodePayloadU32(n);
+            let head = arrayGet(doc.tblMeta, tid * 3 + 1);
+            for (link = head, best = inlineHit) {
+                if (link > 0) {
+                    let child = arrayGet(doc.extLinks, (link - 1) * 2);
+                    let nxt = arrayGet(doc.extLinks, (link - 1) * 2 + 1);
+                    if (nodeKeyEqStr(doc, child, key)) {
+                        if (doc.lastWins) continue(nxt, child)
+                        else if (best < 0) child
+                        else best
+                    } else continue(nxt, best)
+                } else best
+            }
+        } else inlineHit;
+        if (hit >= 0) Some(hit) else None
+    }
+}
+
+pub def arrayLenOf(doc: CfgDoc, rawArrIdx: Int): Int = {
+    let arrIdx = resolveAlias(doc, rawArrIdx);
+    let n = arrayGet(doc.nodes, arrIdx);
+    let tag = metaTag(n);
+    if (tag == TAG_ARRAY_IDX()) {
+        let aid = nodePayloadU32(n);
+        arrayGet(doc.arrMeta, aid * 3 + 2)
+    } else if (tag == TAG_ARRAY()) {
+        let endIdx = nodePayloadU32(n);
+        for (p = arrIdx + 1, cnt = 0) {
+            if (p < endIdx) continue(nodeEndIdx(doc, p), cnt + 1)
+            else cnt
+        }
+    } else 0
+}
+
+pub def arrayAtIdx(doc: CfgDoc, rawArrIdx: Int, want: Int): Option Int = {
+    if (want < 0) None
+    else {
+        let arrIdx = resolveAlias(doc, rawArrIdx);
+        let n = arrayGet(doc.nodes, arrIdx);
+        let tag = metaTag(n);
+        if (tag == TAG_ARRAY_IDX()) {
+            let aid = nodePayloadU32(n);
+            let start = arrayGet(doc.arrMeta, aid * 3 + 1);
+            let cnt = arrayGet(doc.arrMeta, aid * 3 + 2);
+            if (want >= cnt) None
+            else Some(i32ToInt(arrayGet(doc.arrElems, start + want)))
+        } else if (tag == TAG_ARRAY()) {
+            let endIdx = nodePayloadU32(n);
+            let res = for (p = arrIdx + 1, i = 0) {
+                if (p < endIdx) {
+                    if (i == want) p
+                    else continue(nodeEndIdx(doc, p), i + 1)
+                } else -1
+            };
+            if (res >= 0) Some(res) else None
+        } else None
+    }
+}
+
+// Parse dotted path like "services.49999.tags.1" into List QuerySeg
+pub def parseQueryPath(path: String): List QuerySeg = {
+    let n = strLen(path);
+    let rev = for (i = 0, acc = Nil) {
+        if (i >= n) acc
+        else {
+            let endP = for (j = i) {
+                if (j < n && strByteAt(path, j) != 46) continue(j + 1) else j
+            };
+            let segStr = strSlice(path, i, endP);
+            let isNum = endP > i && for (k = i) {
+                if (k < endP) {
+                    if (isAsciiDigit(strByteAt(path, k))) continue(k + 1) else false
+                } else true
+            };
+            let seg = if (isNum) {
+                let idx = for (k = i, v = 0) {
+                    if (k < endP) continue(k + 1, v * 10 + (strByteAt(path, k) - 48))
+                    else v
+                };
+                SegIdx(idx)
+            } else SegKey(segStr);
+            let nextI = if (endP < n) endP + 1 else n;
+            continue(nextI, Cons(seg, acc))
+        }
+    };
+    listRev(rev)
+}
+
+pub def resolvePath(doc: CfgDoc, path: String): Option Int = {
+    if (doc.nodeCount <= 0) None
+    else {
+        let segs = parseQueryPath(path);
+        for (cur = 0, rest = segs) {
+            match rest {
+                Nil -> Some(resolveAlias(doc, cur)),
+                Cons(seg, tl) -> match seg {
+                    SegKey(k) -> match tableFindKey(doc, cur, k) {
+                        Some(child) -> continue(child, tl),
+                        None -> None,
+                    },
+                    SegIdx(idx) -> match arrayAtIdx(doc, cur, idx) {
+                        Some(child) -> continue(child, tl),
+                        None -> None,
+                    },
+                },
+            }
+        }
+    }
+}
+
+pub def nodeIntVal(doc: CfgDoc, rawIdx: Int): Int = {
+    let idx = resolveAlias(doc, rawIdx);
+    let n = arrayGet(doc.nodes, idx);
+    let tag = metaTag(n);
+    if (tag == TAG_INT_INL()) nodePayloadI32(n)
+    else if (tag == TAG_INT_POOL()) arrayGet(doc.nums, nodePayloadU32(n))
+    else if (tag == TAG_BOOL()) nodePayloadU32(n) & 1
+    else 0
+}
+
+pub def nodeBoolVal(doc: CfgDoc, rawIdx: Int): Bool = {
+    let idx = resolveAlias(doc, rawIdx);
+    let n = arrayGet(doc.nodes, idx);
+    metaTag(n) == TAG_BOOL() && (nodePayloadU32(n) & 1) != 0
+}
+
+pub def nodeFloatVal(doc: CfgDoc, rawIdx: Int): Float = {
+    let idx = resolveAlias(doc, rawIdx);
+    let n = arrayGet(doc.nodes, idx);
+    let tag = metaTag(n);
+    if (tag == TAG_FLOAT_POOL()) bits64ToFloat(arrayGet(doc.nums, nodePayloadU32(n)))
+    else if (tag == TAG_INT_INL()) intToFloat(nodePayloadI32(n))
+    else if (tag == TAG_INT_POOL()) intToFloat(arrayGet(doc.nums, nodePayloadU32(n)))
+    else 0.0
+}
+
+pub def nodeStrVal(doc: CfgDoc, rawIdx: Int): String = {
+    let idx = resolveAlias(doc, rawIdx);
+    let n = arrayGet(doc.nodes, idx);
+    let tag = metaTag(n);
+    if (tag == TAG_STR_INL() || tag == TAG_DATETIME()) {
+        let p = nodePayloadU32(n);
+        immBytesSliceToString(doc.src, strPayloadOff(p), strPayloadLen(p))
+    } else if (tag == TAG_STR_EXTRA() || tag == TAG_STR_ESC()) {
+        let e = arrayGet(doc.extras, nodePayloadU32(n));
+        let off = extraOff(e);
+        let len = extraLen(e);
+        if ((extraFlags(e) & EXTRA_FLAG_ARENA()) != 0) bytesSliceToString(doc.arena, off, len)
+        else immBytesSliceToString(doc.src, off, len)
+    } else ""
+}
+
+pub def emitNodeStr(doc: CfgDoc, rawIdx: Int): Void / QueryOut = {
+    let idx = resolveAlias(doc, rawIdx);
+    let n = arrayGet(doc.nodes, idx);
+    let tag = metaTag(n);
+    if (tag == TAG_STR_INL() || tag == TAG_DATETIME()) {
+        let p = nodePayloadU32(n);
+        QueryOut.slice(doc.src, strPayloadOff(p), strPayloadLen(p))
+    } else {
+        QueryOut.text(nodeStrVal(doc, idx))
+    }
+}
+
+pub def getPathStr(doc: CfgDoc, path: String): String / Fail String =
+    match resolvePath(doc, path) {
+        Some(idx) -> nodeStrVal(doc, idx),
+        None -> Fail.fail(f"missing path: {path}"),
+    }
+
+pub def getPathInt(doc: CfgDoc, path: String): Int / Fail String =
+    match resolvePath(doc, path) {
+        Some(idx) -> nodeIntVal(doc, idx),
+        None -> Fail.fail(f"missing path: {path}"),
+    }
+
+pub def getPathFloat(doc: CfgDoc, path: String): Float / Fail String =
+    match resolvePath(doc, path) {
+        Some(idx) -> nodeFloatVal(doc, idx),
+        None -> Fail.fail(f"missing path: {path}"),
+    }
+
+pub def getPathBool(doc: CfgDoc, path: String): Bool / Fail String =
+    match resolvePath(doc, path) {
+        Some(idx) -> nodeBoolVal(doc, idx),
+        None -> Fail.fail(f"missing path: {path}"),
+    }
+
+pub def getPathLen(doc: CfgDoc, path: String): Int / Fail String =
+    match resolvePath(doc, path) {
+        Some(idx) -> arrayLenOf(doc, idx),
+        None -> Fail.fail(f"missing path: {path}"),
+    }
+
+// Run QueryOut L1 handler into a single output buffer
+pub def runQueryOut(body: () -> Void / {QueryOut | e}): String / e = {
+    let out = bytesWithCap(256);
+    match body() {
+        _ -> (),
+        effect QueryOut.text(s) -> {
+            bytesPushStr(out, s);
+            resume(())
+        },
+        effect QueryOut.slice(src, off, len) -> {
+            bytesPushImmSlice(out, src, off, len);
+            resume(())
+        },
+        effect QueryOut.num(n) -> {
+            bytesPushInt(out, n);
+            resume(())
+        },
+        effect QueryOut.byte(c) -> {
+            bytesPushByte(out, c);
+            resume(())
+        },
+    };
+    bytesToString(out)
+}

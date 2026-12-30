@@ -1,0 +1,1572 @@
+// General-purpose YAML 1.2 Parser in Pure Idiomatic Sidra
+// - Compact 8-byte flat-tape DOM (`CfgDoc`, 8 nodes per 64-byte cache line)
+// - Register-resident tape emission, hybrid scalar/NEON SIMD scanning, O(1) indexed sequences
+// - Full YAML 1.2 Core Schema: block mappings & sequences, compact `- key: val` / `- - x`,
+//   flow `[...]` & `{...}`, plain / single / double-quoted / literal (`|`, `|-`, `|+`) &
+//   folded (`>`, `>-`, `>+`) block scalars, anchors (`&a`), aliases (`*a`), merge keys (`<<:`),
+//   `---` / `...` document markers, comments, last-wins duplicate keys
+// - Pure `/ {}` internal engine (zero L2 `$EffRes` overhead in hot loop); exposes `/ Fail String` API
+use std.bytes.{
+    Bytes, ImmBytes, bytesWithCap, bytesLen, bytesPushByte, bytesGet,
+    immBytesLen, immBytesGet, immBytesReadI64Le, immBytesEqStrAt, immBytesSliceToString
+}
+use std.eff.{Fail}
+use std.map.{Map, mapNew, mapGet, mapInsert}
+use std.simd.{U8x16, simdLoadImmBytes, any, firstTrue, splat, (==~)}
+use tape.{
+    CfgDoc, IntBuf, I32Buf, intBufNew, intBufGrow, intBufPush, intBufGet, intBufSet, intBufLen,
+    i32BufNew, i32BufGrow, i32BufPush, i32BufGet, i32BufSet, i32BufLen,
+    TAG_NULL, TAG_BOOL, TAG_INT_INL, TAG_INT_POOL, TAG_FLOAT_POOL,
+    TAG_STR_INL, TAG_STR_EXTRA, TAG_ARRAY, TAG_TABLE,
+    TAG_ARRAY_IDX, TAG_TABLE_EXT, TAG_ALIAS, EXTRA_FLAG_ARENA,
+    packMeta, metaKeyOff, metaKeyLen, metaTag, packNode, nodePayloadU32,
+    isInlineInt, packStrPayload, isAsciiDigit, hexNibble,
+    swarHasZeroByte, swarHasLess32, swarFirstHitByte,
+    packExtra, extraOff, extraLen, extraFlags,
+    scanEolSimd, parseFloatSlice
+}
+
+// ── Parser State ─────────────────────────────────────────────────────────────
+
+data YamlState {
+    src: ImmBytes,
+    n: Int,
+    nodes: IntBuf,
+    nums: IntBuf,
+    extras: IntBuf,
+    arena: Bytes,
+    arrMeta: IntBuf,
+    arrElems: I32Buf,
+    tblMeta: IntBuf,
+    extLinks: IntBuf,
+    anchors: Map String Int,
+    errMsg: Cell String,
+    hasErr: Cell Bool,
+}
+
+def yFail(st: YamlState, msg: String): Int = {
+    if (!(@(st.hasErr))) {
+        st.hasErr <- true;
+        st.errMsg <- msg
+    };
+    -1
+}
+
+def yAllocKeyMeta(st: YamlState, kOff: Int, kLen: Int, kArena: Bool, tag: Int): Int =
+    if (!kArena && kOff <= 8388607 && kLen <= 30) packMeta(kOff, kLen, tag)
+    else {
+        let fl = if (kArena) EXTRA_FLAG_ARENA() else 0;
+        let eidx = intBufPush(st.extras, packExtra(kOff, kLen, fl));
+        packMeta(eidx, 31, tag)
+    }
+
+def yNodeEnd(st: YamlState, idx: Int): Int = {
+    let n = intBufGet(st.nodes, idx);
+    let tag = metaTag(n);
+    if (tag == TAG_ARRAY() || tag == TAG_TABLE()) nodePayloadU32(n)
+    else if (tag == TAG_ARRAY_IDX()) intBufGet(st.arrMeta, nodePayloadU32(n) * 3)
+    else if (tag == TAG_TABLE_EXT()) intBufGet(st.tblMeta, nodePayloadU32(n) * 3)
+    else idx + 1
+}
+
+def ySetEndIdx(st: YamlState, idx: Int, endIdx: Int): Void = {
+    let n = intBufGet(st.nodes, idx);
+    let tag = metaTag(n);
+    if (tag == TAG_ARRAY() || tag == TAG_TABLE()) {
+        intBufSet(st.nodes, idx, packNode(n & 4294967295, endIdx))
+    } else if (tag == TAG_ARRAY_IDX()) {
+        intBufSet(st.arrMeta, nodePayloadU32(n) * 3, endIdx)
+    } else if (tag == TAG_TABLE_EXT()) {
+        intBufSet(st.tblMeta, nodePayloadU32(n) * 3, endIdx)
+    }
+}
+
+def yMergeMapInto(st: YamlState, dstTbl: Int, srcTbl: Int): Void = {
+    let sn = intBufGet(st.nodes, srcTbl);
+    let stag = metaTag(sn);
+    if (stag == TAG_TABLE() || stag == TAG_TABLE_EXT()) {
+        let endIdx = yNodeEnd(st, srcTbl);
+        let _ = for (p = srcTbl + 1) {
+            if (p < endIdx) {
+                let nextP = yNodeEnd(st, p);
+                let cn = intBufGet(st.nodes, p);
+                let ctag = metaTag(cn);
+                if (ctag == TAG_TABLE() || ctag == TAG_TABLE_EXT() || ctag == TAG_ARRAY() || ctag == TAG_ARRAY_IDX()) {
+                    let metaAlias = (cn & 268435455) | (TAG_ALIAS() << 28);
+                    let _ = intBufPush(st.nodes, packNode(metaAlias, p));
+                    continue(nextP)
+                } else {
+                    let _ = intBufPush(st.nodes, cn);
+                    continue(nextP)
+                }
+            } else ()
+        };
+        ()
+    }
+}
+
+def yEmitNull(st: YamlState, kOff: Int, kLen: Int, kArena: Bool): Int =
+    intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_NULL()), 0))
+
+def yEmitBool(st: YamlState, kOff: Int, kLen: Int, kArena: Bool, b: Bool): Int =
+    intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_BOOL()), if (b) 1 else 0))
+
+def yEmitInt(st: YamlState, kOff: Int, kLen: Int, kArena: Bool, v: Int): Int =
+    if (isInlineInt(v)) {
+        intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_INT_INL()), v))
+    } else {
+        let pidx = intBufPush(st.nums, v);
+        intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_INT_POOL()), pidx))
+    }
+
+def yEmitFloat(st: YamlState, kOff: Int, kLen: Int, kArena: Bool, f: Float): Int = {
+    let pidx = intBufPush(st.nums, floatToBits64(f));
+    intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_FLOAT_POOL()), pidx))
+}
+
+def yEmitStr(st: YamlState, kOff: Int, kLen: Int, kArena: Bool, sOff: Int, sLen: Int, sArena: Bool): Int =
+    if (!sArena && sOff <= 8388607 && sLen <= 511) {
+        let m = yAllocKeyMeta(st, kOff, kLen, kArena, TAG_STR_INL());
+        intBufPush(st.nodes, packNode(m, packStrPayload(sOff, sLen)))
+    } else {
+        let fl = if (sArena) EXTRA_FLAG_ARENA() else 0;
+        let eidx = intBufPush(st.extras, packExtra(sOff, sLen, fl));
+        let m = yAllocKeyMeta(st, kOff, kLen, kArena, TAG_STR_EXTRA());
+        intBufPush(st.nodes, packNode(m, eidx))
+    }
+
+// ── UTF-8 Helper ─────────────────────────────────────────────────────────────
+
+def yPushUtf8(buf: Bytes, cp: Int): Void =
+    if (cp <= 127) bytesPushByte(buf, cp)
+    else if (cp <= 2047) {
+        bytesPushByte(buf, 192 | (cp >>> 6));
+        bytesPushByte(buf, 128 | (cp & 63))
+    } else if (cp <= 65535) {
+        bytesPushByte(buf, 224 | (cp >>> 12));
+        bytesPushByte(buf, 128 | ((cp >>> 6) & 63));
+        bytesPushByte(buf, 128 | (cp & 63))
+    } else {
+        bytesPushByte(buf, 240 | (cp >>> 18));
+        bytesPushByte(buf, 128 | ((cp >>> 12) & 63));
+        bytesPushByte(buf, 128 | ((cp >>> 6) & 63));
+        bytesPushByte(buf, 128 | (cp & 63))
+    }
+
+def yParseHex(src: ImmBytes, n: Int, p0: Int, cnt: Int): Int =
+    if (p0 + cnt > n) -1
+    else for (i = 0, acc = 0) {
+        if (i < cnt) {
+            let d = hexNibble(immBytesGet(src, p0 + i));
+            if (d < 0) -1 else continue(i + 1, (acc << 4) | d)
+        } else acc
+    }
+
+// ── Fast Line / Indent / Hybrid SIMD Scanning ────────────────────────────────
+
+def ySkipSpaces(src: ImmBytes, n: Int, p0: Int): Int =
+    for (p = p0) {
+        if (p < n && (immBytesGet(src, p) == 32 || immBytesGet(src, p) == 9)) continue(p + 1)
+        else p
+    }
+
+def ySkipToNextLine(src: ImmBytes, n: Int, p0: Int): Int = {
+    let eol = scanEolSimd(src, n, p0);
+    if (eol < n) {
+        if (immBytesGet(src, eol) == 13 && eol + 1 < n && immBytesGet(src, eol + 1) == 10) eol + 2
+        else eol + 1
+    } else n
+}
+
+def yNextContentLine(src: ImmBytes, n: Int, p0: Int): (Int, Int) =
+    for (p = p0) {
+        if (p >= n) (n, -1)
+        else {
+            let q = for (i = p) {
+                if (i < n && immBytesGet(src, i) == 32) continue(i + 1) else i
+            };
+            let indent = q - p;
+            if (q >= n) (n, -1)
+            else {
+                let c = immBytesGet(src, q);
+                if (c == 10) continue(q + 1)
+                else if (c == 13) continue(if (q + 1 < n && immBytesGet(src, q + 1) == 10) q + 2 else q + 1)
+                else if (c == 35) continue(ySkipToNextLine(src, n, q + 1))
+                else if (indent == 0 && c == 37) continue(ySkipToNextLine(src, n, q + 1))
+                else if (indent == 0 && c == 45 && q + 2 < n && immBytesGet(src, q + 1) == 45 && immBytesGet(src, q + 2) == 45) {
+                    let after = q + 3;
+                    if (after >= n || immBytesGet(src, after) == 10 || immBytesGet(src, after) == 13 || immBytesGet(src, after) == 32 || immBytesGet(src, after) == 9) {
+                        continue(ySkipToNextLine(src, n, after))
+                    } else (q, indent)
+                } else if (indent == 0 && c == 46 && q + 2 < n && immBytesGet(src, q + 1) == 46 && immBytesGet(src, q + 2) == 46) {
+                    let after = q + 3;
+                    if (after >= n || immBytesGet(src, after) == 10 || immBytesGet(src, after) == 13 || immBytesGet(src, after) == 32 || immBytesGet(src, after) == 9) {
+                        (n, -1)
+                    } else (q, indent)
+                } else (q, indent)
+            }
+        }
+    }
+
+// Hybrid fast block-plain-scalar scan: scalar up to 16B (zero NEON bitmask overhead), NEON for long
+def yScanBlockPlainEnd(src: ImmBytes, n: Int, p0: Int): (Int, Int) = {
+    let limShort = if (p0 + 16 < n) p0 + 16 else n;
+    let rawShort = for (p = p0) {
+        if (p < limShort) {
+            let ch = immBytesGet(src, p);
+            if (ch == 10 || ch == 13) p
+            else if (ch == 35 && p > p0 && (immBytesGet(src, p - 1) == 32 || immBytesGet(src, p - 1) == 9)) p
+            else continue(p + 1)
+        } else p
+    };
+    let rawEnd = if (rawShort < limShort || rawShort >= n) rawShort
+        else {
+            let vLf: U8x16 = splat(10);
+            let vCr: U8x16 = splat(13);
+            let vHash: U8x16 = splat(35);
+            let lim = n - 16;
+            let p1 = for (p = rawShort) {
+                if (p <= lim) {
+                    let v: U8x16 = simdLoadImmBytes(src, p);
+                    let m = (v ==~ vLf) | (v ==~ vCr) | (v ==~ vHash);
+                    if (any(m)) {
+                        let hit = p + firstTrue(m);
+                        let ch = immBytesGet(src, hit);
+                        if (ch == 35) {
+                            if (hit > p0 && (immBytesGet(src, hit - 1) == 32 || immBytesGet(src, hit - 1) == 9)) hit
+                            else continue(hit + 1)
+                        } else hit
+                    } else continue(p + 16)
+                } else p
+            };
+            for (p = p1) {
+                if (p < n) {
+                    let ch = immBytesGet(src, p);
+                    if (ch == 10 || ch == 13) p
+                    else if (ch == 35 && p > p0 && (immBytesGet(src, p - 1) == 32 || immBytesGet(src, p - 1) == 9)) p
+                    else continue(p + 1)
+                } else n
+            }
+        };
+    let trimEnd = for (e = rawEnd) {
+        if (e > p0 && (immBytesGet(src, e - 1) == 32 || immBytesGet(src, e - 1) == 9)) continue(e - 1) else e
+    };
+    let nextLine = if (rawEnd < n && immBytesGet(src, rawEnd) == 10) rawEnd + 1
+        else ySkipToNextLine(src, n, rawEnd);
+    (trimEnd, nextLine)
+}
+
+// ── YAML 1.2 Core Schema Plain Scalar Emitter ────────────────────────────────
+
+def yEmitPlainScalar(st: YamlState, kOff: Int, kLen: Int, kArena: Bool, start: Int, end: Int): Int = {
+    let src = st.src;
+    let len = end - start;
+    if (len <= 0) yEmitNull(st, kOff, kLen, kArena)
+    else {
+        let c0 = immBytesGet(src, start);
+        if (c0 >= 48 && c0 <= 57) {
+            if (c0 == 48 && len >= 3 && (immBytesGet(src, start + 1) == 120 || immBytesGet(src, start + 1) == 111)) {
+                let base = if (immBytesGet(src, start + 1) == 120) 16 else 8;
+                let (ok, val) = for (i = start + 2, acc = 0) {
+                    if (i < end) {
+                        let d = hexNibble(immBytesGet(src, i));
+                        if (d >= 0 && d < base) continue(i + 1, acc * base + d) else (false, 0)
+                    } else (true, acc)
+                };
+                if (ok) yEmitInt(st, kOff, kLen, kArena, val)
+                else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+            } else {
+                let (acc, p) = for (i = start + 1, v = c0 - 48) {
+                    if (i < end) {
+                        let ch = immBytesGet(src, i);
+                        if (isAsciiDigit(ch)) continue(i + 1, v * 10 + (ch - 48)) else (v, i)
+                    } else (v, i)
+                };
+                if (p == end) yEmitInt(st, kOff, kLen, kArena, acc)
+                else if (immBytesGet(src, p) == 46) {
+                    let (fMant, fCnt, fp) = for (i = p + 1, m = acc, fc = 0) {
+                        if (i < end) {
+                            let ch = immBytesGet(src, i);
+                            if (isAsciiDigit(ch)) continue(i + 1, m * 10 + (ch - 48), fc + 1) else (m, fc, i)
+                        } else (m, fc, i)
+                    };
+                    if (fp == end) {
+                        let f = if (fCnt == 0) intToFloat(acc)
+                            else if (fCnt == 1) intToFloat(fMant) * 0.1
+                            else if (fCnt == 2) intToFloat(fMant) * 0.01
+                            else if (fCnt == 3) intToFloat(fMant) * 0.001
+                            else parseFloatSlice(src, start, end, false);
+                        yEmitFloat(st, kOff, kLen, kArena, f)
+                    } else if (immBytesGet(src, fp) == 101 || immBytesGet(src, fp) == 69) {
+                        let ep0 = fp + 1;
+                        let ep1 = if (ep0 < end && (immBytesGet(src, ep0) == 43 || immBytesGet(src, ep0) == 45)) ep0 + 1 else ep0;
+                        let okExp = ep1 < end && for (i = ep1) {
+                            if (i < end) { if (isAsciiDigit(immBytesGet(src, i))) continue(i + 1) else false } else true
+                        };
+                        if (okExp) yEmitFloat(st, kOff, kLen, kArena, parseFloatSlice(src, start, end, false))
+                        else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+                    } else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+                } else if (immBytesGet(src, p) == 101 || immBytesGet(src, p) == 69) {
+                    let ep0 = p + 1;
+                    let ep1 = if (ep0 < end && (immBytesGet(src, ep0) == 43 || immBytesGet(src, ep0) == 45)) ep0 + 1 else ep0;
+                    let okExp = ep1 < end && for (i = ep1) {
+                        if (i < end) { if (isAsciiDigit(immBytesGet(src, i))) continue(i + 1) else false } else true
+                    };
+                    if (okExp) yEmitFloat(st, kOff, kLen, kArena, parseFloatSlice(src, start, end, false))
+                    else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+                } else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+            }
+        } else if (len == 4 && (c0 == 116 || c0 == 84 || c0 == 110 || c0 == 78)) {
+            if (immBytesEqStrAt(src, start, "true") || immBytesEqStrAt(src, start, "True") || immBytesEqStrAt(src, start, "TRUE"))
+                yEmitBool(st, kOff, kLen, kArena, true)
+            else if (immBytesEqStrAt(src, start, "null") || immBytesEqStrAt(src, start, "Null") || immBytesEqStrAt(src, start, "NULL"))
+                yEmitNull(st, kOff, kLen, kArena)
+            else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+        } else if (len == 5 && (c0 == 102 || c0 == 70)) {
+            if (immBytesEqStrAt(src, start, "false") || immBytesEqStrAt(src, start, "False") || immBytesEqStrAt(src, start, "FALSE"))
+                yEmitBool(st, kOff, kLen, kArena, false)
+            else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+        } else if (len == 1 && c0 == 126) {
+            yEmitNull(st, kOff, kLen, kArena)
+        } else if (c0 == 45 || c0 == 43) {
+            let neg = c0 == 45;
+            if (len == 5 && (immBytesEqStrAt(src, start + 1, ".inf") || immBytesEqStrAt(src, start + 1, ".Inf") || immBytesEqStrAt(src, start + 1, ".INF"))) {
+                yEmitFloat(st, kOff, kLen, kArena, bits64ToFloat(if (neg) -4503599627370496 else 9218868437227405312))
+            } else if (len > 1 && isAsciiDigit(immBytesGet(src, start + 1))) {
+                let (acc, p) = for (i = start + 1, v = 0) {
+                    if (i < end) {
+                        let ch = immBytesGet(src, i);
+                        if (isAsciiDigit(ch)) continue(i + 1, v * 10 + (ch - 48)) else (v, i)
+                    } else (v, i)
+                };
+                if (p == end) yEmitInt(st, kOff, kLen, kArena, if (neg) -acc else acc)
+                else if (immBytesGet(src, p) == 46 || immBytesGet(src, p) == 101 || immBytesGet(src, p) == 69) {
+                    let valid = for (i = p, dots = 0, exps = 0) {
+                        if (i < end) {
+                            let ch = immBytesGet(src, i);
+                            if (isAsciiDigit(ch)) continue(i + 1, dots, exps)
+                            else if (ch == 46 && dots == 0 && exps == 0) continue(i + 1, 1, exps)
+                            else if ((ch == 101 || ch == 69) && exps == 0) {
+                                let nxt = if (i + 1 < end && (immBytesGet(src, i + 1) == 43 || immBytesGet(src, i + 1) == 45)) i + 2 else i + 1;
+                                if (nxt < end && isAsciiDigit(immBytesGet(src, nxt))) continue(nxt, dots, 1) else false
+                            } else false
+                        } else true
+                    };
+                    if (valid) yEmitFloat(st, kOff, kLen, kArena, parseFloatSlice(src, start, end, false))
+                    else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+                } else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+            } else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+        } else if (c0 == 46 && len == 4) {
+            if (immBytesEqStrAt(src, start, ".inf") || immBytesEqStrAt(src, start, ".Inf") || immBytesEqStrAt(src, start, ".INF"))
+                yEmitFloat(st, kOff, kLen, kArena, bits64ToFloat(9218868437227405312))
+            else if (immBytesEqStrAt(src, start, ".nan") || immBytesEqStrAt(src, start, ".NaN") || immBytesEqStrAt(src, start, ".NAN"))
+                yEmitFloat(st, kOff, kLen, kArena, bits64ToFloat(9221120237041090560))
+            else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+        } else yEmitStr(st, kOff, kLen, kArena, start, len, false)
+    }
+}
+
+// ── Quoted & Block Scalar Parsers ────────────────────────────────────────────
+
+def yParseDqStr(st: YamlState, p0: Int): (Int, Int, Bool, Int) = {
+    let src = st.src;
+    let n = st.n;
+    let vQ: U8x16 = splat(34);
+    let vBs: U8x16 = splat(92);
+    let lim = n - 16;
+    let p1 = for (p = p0) {
+        if (p <= lim) {
+            let v: U8x16 = simdLoadImmBytes(src, p);
+            let m = (v ==~ vQ) | (v ==~ vBs);
+            if (any(m)) p + firstTrue(m) else continue(p + 16)
+        } else p
+    };
+    let hit = for (p = p1) {
+        if (p < n) {
+            let c = immBytesGet(src, p);
+            if (c == 34 || c == 92) p else continue(p + 1)
+        } else n
+    };
+    if (hit < n && immBytesGet(src, hit) == 34) (p0, hit - p0, false, hit + 1)
+    else {
+        let aStart = bytesLen(st.arena);
+        let _ = for (i = p0) {
+            if (i < hit) { bytesPushByte(st.arena, immBytesGet(src, i)); continue(i + 1) } else ()
+        };
+        let endP = for (p = hit) {
+            if (p >= n) yFail(st, "unterminated double-quoted YAML string")
+            else {
+                let c = immBytesGet(src, p);
+                if (c == 34) p + 1
+                else if (c == 92 && p + 1 < n) {
+                    let e = immBytesGet(src, p + 1);
+                    if (e == 34) { bytesPushByte(st.arena, 34); continue(p + 2) }
+                    else if (e == 92) { bytesPushByte(st.arena, 92); continue(p + 2) }
+                    else if (e == 47) { bytesPushByte(st.arena, 47); continue(p + 2) }
+                    else if (e == 110) { bytesPushByte(st.arena, 10); continue(p + 2) }
+                    else if (e == 114) { bytesPushByte(st.arena, 13); continue(p + 2) }
+                    else if (e == 116) { bytesPushByte(st.arena, 9); continue(p + 2) }
+                    else if (e == 98) { bytesPushByte(st.arena, 8); continue(p + 2) }
+                    else if (e == 102) { bytesPushByte(st.arena, 12); continue(p + 2) }
+                    else if (e == 48) { bytesPushByte(st.arena, 0); continue(p + 2) }
+                    else if (e == 120) {
+                        let cp = yParseHex(src, n, p + 2, 2);
+                        if (cp < 0) yFail(st, "bad \\x escape") else { yPushUtf8(st.arena, cp); continue(p + 4) }
+                    } else if (e == 117) {
+                        let cp = yParseHex(src, n, p + 2, 4);
+                        if (cp < 0) yFail(st, "bad \\u escape") else { yPushUtf8(st.arena, cp); continue(p + 6) }
+                    } else if (e == 85) {
+                        let cp = yParseHex(src, n, p + 2, 8);
+                        if (cp < 0) yFail(st, "bad \\U escape") else { yPushUtf8(st.arena, cp); continue(p + 10) }
+                    } else { bytesPushByte(st.arena, e); continue(p + 2) }
+                } else { bytesPushByte(st.arena, c); continue(p + 1) }
+            }
+        };
+        (aStart, bytesLen(st.arena) - aStart, true, endP)
+    }
+}
+
+def yParseSqStr(st: YamlState, p0: Int): (Int, Int, Bool, Int) = {
+    let src = st.src;
+    let n = st.n;
+    let hit = for (p = p0) {
+        if (p < n && immBytesGet(src, p) != 39) continue(p + 1) else p
+    };
+    if (hit >= n) { let _ = yFail(st, "unterminated single-quoted YAML string"); (0, 0, false, -1) }
+    else if (hit + 1 >= n || immBytesGet(src, hit + 1) != 39) (p0, hit - p0, false, hit + 1)
+    else {
+        let aStart = bytesLen(st.arena);
+        let _ = for (i = p0) {
+            if (i < hit) { bytesPushByte(st.arena, immBytesGet(src, i)); continue(i + 1) } else ()
+        };
+        let endP = for (p = hit) {
+            if (p >= n) yFail(st, "unterminated single-quoted YAML string")
+            else if (immBytesGet(src, p) == 39) {
+                if (p + 1 < n && immBytesGet(src, p + 1) == 39) {
+                    bytesPushByte(st.arena, 39); continue(p + 2)
+                } else p + 1
+            } else { bytesPushByte(st.arena, immBytesGet(src, p)); continue(p + 1) }
+        };
+        (aStart, bytesLen(st.arena) - aStart, true, endP)
+    }
+}
+
+def yParseBlockScalar(st: YamlState, p0: Int, parentIndent: Int, isFolded: Bool): (Int, Int, Int) = {
+    let src = st.src;
+    let n = st.n;
+    let (chomp, explicitIndent, pHdr) = for (p = p0 + 1, ch = 0, ei = 0) {
+        if (p < n) {
+            let c = immBytesGet(src, p);
+            if (c == 45) continue(p + 1, -1, ei)
+            else if (c == 43) continue(p + 1, 1, ei)
+            else if (c >= 49 && c <= 57) continue(p + 1, ch, c - 48)
+            else (ch, ei, p)
+        } else (ch, ei, p)
+    };
+    let pLine0 = ySkipToNextLine(src, n, pHdr);
+    let aStart = bytesLen(st.arena);
+    let contentIndent = if (explicitIndent > 0) parentIndent + explicitIndent
+        else {
+            for (p = pLine0) {
+                if (p >= n) parentIndent + 1
+                else {
+                    let q = for (i = p) {
+                        if (i < n && immBytesGet(src, i) == 32) continue(i + 1) else i
+                    };
+                    if (q >= n) parentIndent + 1
+                    else {
+                        let c = immBytesGet(src, q);
+                        if (c == 10) continue(q + 1)
+                        else if (c == 13) continue(if (q + 1 < n && immBytesGet(src, q + 1) == 10) q + 2 else q + 1)
+                        else q - p
+                    }
+                }
+            }
+        };
+    let minInd = if (contentIndent <= parentIndent) parentIndent + 1 else contentIndent;
+    let (endPos, trailingBlanks, hadContent) = for (p = pLine0, blanks = 0, wroteAny = false) {
+        if (p >= n) (n, blanks, wroteAny)
+        else {
+            let q = for (i = p) {
+                if (i < n && immBytesGet(src, i) == 32) continue(i + 1) else i
+            };
+            let ind = q - p;
+            if (q >= n) (n, blanks, wroteAny)
+            else {
+                let c = immBytesGet(src, q);
+                if (c == 10 || c == 13) {
+                    let nxt = if (c == 13 && q + 1 < n && immBytesGet(src, q + 1) == 10) q + 2 else q + 1;
+                    continue(nxt, blanks + 1, wroteAny)
+                } else if (ind < minInd) (p, blanks, wroteAny)
+                else {
+                    if (wroteAny) {
+                        if (isFolded) {
+                            if (blanks == 0) bytesPushByte(st.arena, 32)
+                            else {
+                                let _ = for (k = 0) { if (k < blanks) { bytesPushByte(st.arena, 10); continue(k + 1) } else () };
+                                ()
+                            }
+                        } else {
+                            let _ = for (k = 0) { if (k < blanks + 1) { bytesPushByte(st.arena, 10); continue(k + 1) } else () };
+                            ()
+                        }
+                    } else if (blanks > 0) {
+                        let _ = for (k = 0) { if (k < blanks) { bytesPushByte(st.arena, 10); continue(k + 1) } else () };
+                        ()
+                    };
+                    let lineStart = p + minInd;
+                    let eol = scanEolSimd(src, n, lineStart);
+                    let _ = for (i = lineStart) {
+                        if (i < eol) { bytesPushByte(st.arena, immBytesGet(src, i)); continue(i + 1) } else ()
+                    };
+                    let nxt = if (eol < n && immBytesGet(src, eol) == 13 && eol + 1 < n && immBytesGet(src, eol + 1) == 10) eol + 2
+                        else if (eol < n) eol + 1 else n;
+                    continue(nxt, 0, true)
+                }
+            }
+        }
+    };
+    if (hadContent) {
+        if (chomp == 0) bytesPushByte(st.arena, 10)
+        else if (chomp == 1) {
+            let _ = for (k = 0) { if (k < trailingBlanks + 1) { bytesPushByte(st.arena, 10); continue(k + 1) } else () };
+            ()
+        }
+    };
+    (aStart, bytesLen(st.arena) - aStart, endPos)
+}
+
+// ── Flow Collection Parser (`[...]` and `{...}`) ─────────────────────────────
+
+def ySkipFlowWs(src: ImmBytes, n: Int, p0: Int): Int =
+    for (p = p0) {
+        if (p < n) {
+            let c = immBytesGet(src, p);
+            if (c == 32 || c == 9 || c == 10 || c == 13) continue(p + 1)
+            else if (c == 35) continue(scanEolSimd(src, n, p + 1))
+            else p
+        } else p
+    }
+
+def yIsFlowDelim(c: Int): Bool =
+    c == 44 || c == 93 || c == 125 || c == 91 || c == 123 || c == 10 || c == 13
+
+def yParseFlowValue(st: YamlState, p0: Int, kOff: Int, kLen: Int, kArena: Bool, depth: Int): Int = {
+    if (depth > 128) yFail(st, "flow nesting depth exceeded")
+    else {
+        let src = st.src;
+        let n = st.n;
+        let p = ySkipFlowWs(src, n, p0);
+        if (p >= n) yFail(st, "unexpected EOF in flow value")
+        else {
+            let c = immBytesGet(src, p);
+            if (c == 38) {
+                let aEnd = for (i = p + 1) {
+                    if (i < n) {
+                        let ch = immBytesGet(src, i);
+                        if (ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 44 || ch == 93 || ch == 125) i else continue(i + 1)
+                    } else i
+                };
+                let anchorName = immBytesSliceToString(src, p + 1, aEnd - (p + 1));
+                let nodeIdx = intBufLen(st.nodes);
+                let pNxt = yParseFlowValue(st, aEnd, kOff, kLen, kArena, depth + 1);
+                mapInsert(st.anchors, anchorName, nodeIdx);
+                pNxt
+            } else if (c == 42) {
+                let aEnd = for (i = p + 1) {
+                    if (i < n) {
+                        let ch = immBytesGet(src, i);
+                        if (ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 44 || ch == 93 || ch == 125) i else continue(i + 1)
+                    } else i
+                };
+                let aliasName = immBytesSliceToString(src, p + 1, aEnd - (p + 1));
+                match mapGet(st.anchors, aliasName) {
+                    Some(targetIdx) -> {
+                        let _ = intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_ALIAS()), targetIdx));
+                        aEnd
+                    },
+                    None -> yFail(st, f"undefined YAML alias *{aliasName}"),
+                }
+            } else if (c == 91) {
+                let arrIdx = intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_ARRAY()), 0));
+                let endP = for (q = ySkipFlowWs(src, n, p + 1)) {
+                    if (q < 0 || q >= n) yFail(st, "unterminated flow sequence")
+                    else if (immBytesGet(src, q) == 93) q + 1
+                    else {
+                        let qVal = yParseFlowValue(st, q, 0, 0, false, depth + 1);
+                        if (qVal < 0) -1
+                        else {
+                            let qSep = ySkipFlowWs(src, n, qVal);
+                            if (qSep >= n) yFail(st, "unterminated flow sequence")
+                            else {
+                                let sep = immBytesGet(src, qSep);
+                                if (sep == 44) continue(ySkipFlowWs(src, n, qSep + 1))
+                                else if (sep == 93) qSep + 1
+                                else yFail(st, "expected ',' or ']' in flow sequence")
+                            }
+                        }
+                    }
+                };
+                ySetEndIdx(st, arrIdx, intBufLen(st.nodes));
+                endP
+            } else if (c == 123) {
+                let tblIdx = intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_TABLE()), 0));
+                let endP = for (q = ySkipFlowWs(src, n, p + 1)) {
+                    if (q < 0 || q >= n) yFail(st, "unterminated flow mapping")
+                    else if (immBytesGet(src, q) == 125) q + 1
+                    else {
+                        let kc = immBytesGet(src, q);
+                        let (fkOff, fkLen, fkArena, qAfterKey) = if (kc == 34) yParseDqStr(st, q + 1)
+                            else if (kc == 39) yParseSqStr(st, q + 1)
+                            else {
+                                let ke = for (i = q) {
+                                    if (i < n) {
+                                        let ch = immBytesGet(src, i);
+                                        if (ch == 58 || ch == 44 || ch == 125 || ch == 10 || ch == 13) i else continue(i + 1)
+                                    } else i
+                                };
+                                let te = for (e = ke) {
+                                    if (e > q && (immBytesGet(src, e - 1) == 32 || immBytesGet(src, e - 1) == 9)) continue(e - 1) else e
+                                };
+                                (q, te - q, false, ke)
+                            };
+                        if (qAfterKey < 0) -1
+                        else {
+                            let qColon = ySkipFlowWs(src, n, qAfterKey);
+                            if (qColon >= n || immBytesGet(src, qColon) != 58) yFail(st, "expected ':' in flow mapping")
+                            else {
+                                let qVal = yParseFlowValue(st, qColon + 1, fkOff, fkLen, fkArena, depth + 1);
+                                if (qVal < 0) -1
+                                else {
+                                    let qSep = ySkipFlowWs(src, n, qVal);
+                                    if (qSep >= n) yFail(st, "unterminated flow mapping")
+                                    else {
+                                        let sep = immBytesGet(src, qSep);
+                                        if (sep == 44) continue(ySkipFlowWs(src, n, qSep + 1))
+                                        else if (sep == 125) qSep + 1
+                                        else yFail(st, "expected ',' or '}' in flow mapping")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                ySetEndIdx(st, tblIdx, intBufLen(st.nodes));
+                endP
+            } else if (c == 34) {
+                let (sOff, sLen, sAr, nxt) = yParseDqStr(st, p + 1);
+                if (nxt < 0) -1 else { let _ = yEmitStr(st, kOff, kLen, kArena, sOff, sLen, sAr); nxt }
+            } else if (c == 39) {
+                let (sOff, sLen, sAr, nxt) = yParseSqStr(st, p + 1);
+                if (nxt < 0) -1 else { let _ = yEmitStr(st, kOff, kLen, kArena, sOff, sLen, sAr); nxt }
+            } else {
+                let rawEnd = for (i = p) {
+                    if (i < n) {
+                        let ch = immBytesGet(src, i);
+                        if (yIsFlowDelim(ch)) i
+                        else if (ch == 35 && i > p && (immBytesGet(src, i - 1) == 32 || immBytesGet(src, i - 1) == 9)) i
+                        else continue(i + 1)
+                    } else i
+                };
+                let trimEnd = for (e = rawEnd) {
+                    if (e > p && (immBytesGet(src, e - 1) == 32 || immBytesGet(src, e - 1) == 9)) continue(e - 1) else e
+                };
+                let _ = yEmitPlainScalar(st, kOff, kLen, kArena, p, trimEnd);
+                rawEnd
+            }
+        }
+    }
+}
+
+// ── Block Key Scanner ────────────────────────────────────────────────────────
+
+def yScanLineKey(st: YamlState, p0: Int): (Bool, Int, Int, Bool, Int) = {
+    let src = st.src;
+    let n = st.n;
+    let c0 = immBytesGet(src, p0);
+    if (c0 == 34) {
+        let (kOff, kLen, kAr, pAfter) = yParseDqStr(st, p0 + 1);
+        if (pAfter < 0) (false, 0, 0, false, -1)
+        else {
+            let pC = ySkipSpaces(src, n, pAfter);
+            if (pC < n && immBytesGet(src, pC) == 58) {
+                let p1 = pC + 1;
+                if (p1 >= n || immBytesGet(src, p1) == 32 || immBytesGet(src, p1) == 9 || immBytesGet(src, p1) == 10 || immBytesGet(src, p1) == 13)
+                    (true, kOff, kLen, kAr, p1)
+                else (false, 0, 0, false, p0)
+            } else (false, 0, 0, false, p0)
+        }
+    } else if (c0 == 39) {
+        let (kOff, kLen, kAr, pAfter) = yParseSqStr(st, p0 + 1);
+        if (pAfter < 0) (false, 0, 0, false, -1)
+        else {
+            let pC = ySkipSpaces(src, n, pAfter);
+            if (pC < n && immBytesGet(src, pC) == 58) {
+                let p1 = pC + 1;
+                if (p1 >= n || immBytesGet(src, p1) == 32 || immBytesGet(src, p1) == 9 || immBytesGet(src, p1) == 10 || immBytesGet(src, p1) == 13)
+                    (true, kOff, kLen, kAr, p1)
+                else (false, 0, 0, false, p0)
+            } else (false, 0, 0, false, p0)
+        }
+    } else if (c0 == 45 && (p0 + 1 >= n || immBytesGet(src, p0 + 1) == 32 || immBytesGet(src, p0 + 1) == 9 || immBytesGet(src, p0 + 1) == 10 || immBytesGet(src, p0 + 1) == 13)) {
+        (false, 0, 0, false, p0)
+    } else if (c0 == 91 || c0 == 123 || c0 == 38 || c0 == 42 || c0 == 124 || c0 == 62) {
+        (false, 0, 0, false, p0)
+    } else {
+        let colonPos = for (i = p0) {
+            if (i < n) {
+                let ch = immBytesGet(src, i);
+                if (ch == 58) {
+                    if (i + 1 >= n || immBytesGet(src, i + 1) == 32 || immBytesGet(src, i + 1) == 9 || immBytesGet(src, i + 1) == 10 || immBytesGet(src, i + 1) == 13) i
+                    else continue(i + 1)
+                } else if (ch == 10 || ch == 13) -1
+                else if (ch == 35 && i > p0 && (immBytesGet(src, i - 1) == 32 || immBytesGet(src, i - 1) == 9)) -1
+                else continue(i + 1)
+            } else -1
+        };
+        if (colonPos > p0) {
+            let trimEnd = for (e = colonPos) {
+                if (e > p0 && (immBytesGet(src, e - 1) == 32 || immBytesGet(src, e - 1) == 9)) continue(e - 1) else e
+            };
+            (true, p0, trimEnd - p0, false, colonPos + 1)
+        } else (false, 0, 0, false, p0)
+    }
+}
+
+// ── Block Value / Mapping / Sequence Recursive Parser ────────────────────────
+
+def yParseAfterColon(st: YamlState, pAfterColon: Int, parentIndent: Int, kOff: Int, kLen: Int, kArena: Bool, depth: Int): Int = {
+    let src = st.src;
+    let n = st.n;
+    let p = ySkipSpaces(src, n, pAfterColon);
+    if (p >= n || immBytesGet(src, p) == 10 || immBytesGet(src, p) == 13 || immBytesGet(src, p) == 35) {
+        let nextLine = if (p < n && immBytesGet(src, p) == 10) p + 1 else ySkipToNextLine(src, n, p);
+        let (q, nextInd) = yNextContentLine(src, n, nextLine);
+        if (nextInd < 0) {
+            let _ = yEmitNull(st, kOff, kLen, kArena);
+            n
+        } else if (nextInd > parentIndent) {
+            yParseBlockNode(st, q, nextInd, kOff, kLen, kArena, depth + 1)
+        } else if (nextInd == parentIndent && immBytesGet(src, q) == 45
+                   && (q + 1 >= n || immBytesGet(src, q + 1) == 32 || immBytesGet(src, q + 1) == 9 || immBytesGet(src, q + 1) == 10 || immBytesGet(src, q + 1) == 13)) {
+            yParseBlockSeq(st, q, nextInd, kOff, kLen, kArena, depth + 1)
+        } else {
+            let _ = yEmitNull(st, kOff, kLen, kArena);
+            nextLine
+        }
+    } else {
+        let c = immBytesGet(src, p);
+        if (c == 38) {
+            let aEnd = for (i = p + 1) {
+                if (i < n) {
+                    let ch = immBytesGet(src, i);
+                    if (ch == 32 || ch == 9 || ch == 10 || ch == 13) i else continue(i + 1)
+                } else i
+            };
+            let anchorName = immBytesSliceToString(src, p + 1, aEnd - (p + 1));
+            let nodeIdx = intBufLen(st.nodes);
+            let pNxt = yParseAfterColon(st, aEnd, parentIndent, kOff, kLen, kArena, depth + 1);
+            mapInsert(st.anchors, anchorName, nodeIdx);
+            pNxt
+        } else if (c == 42) {
+            let aEnd = for (i = p + 1) {
+                if (i < n) {
+                    let ch = immBytesGet(src, i);
+                    if (ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 35) i else continue(i + 1)
+                } else i
+            };
+            let aliasName = immBytesSliceToString(src, p + 1, aEnd - (p + 1));
+            match mapGet(st.anchors, aliasName) {
+                Some(targetIdx) -> {
+                    let _ = intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_ALIAS()), targetIdx));
+                    ySkipToNextLine(src, n, aEnd)
+                },
+                None -> yFail(st, f"undefined YAML alias *{aliasName}"),
+            }
+        } else if (c == 91 || c == 123) {
+            let pEnd = yParseFlowValue(st, p, kOff, kLen, kArena, depth + 1);
+            if (pEnd < 0) -1
+            else if (pEnd < n && immBytesGet(src, pEnd) == 10) pEnd + 1
+            else ySkipToNextLine(src, n, pEnd)
+        } else if (c == 34) {
+            let (sOff, sLen, sAr, pEnd) = yParseDqStr(st, p + 1);
+            if (pEnd < 0) -1 else { let _ = yEmitStr(st, kOff, kLen, kArena, sOff, sLen, sAr); ySkipToNextLine(src, n, pEnd) }
+        } else if (c == 39) {
+            let (sOff, sLen, sAr, pEnd) = yParseSqStr(st, p + 1);
+            if (pEnd < 0) -1 else { let _ = yEmitStr(st, kOff, kLen, kArena, sOff, sLen, sAr); ySkipToNextLine(src, n, pEnd) }
+        } else if (c == 124 || c == 62) {
+            let (sOff, sLen, pEnd) = yParseBlockScalar(st, p, parentIndent, c == 62);
+            let _ = yEmitStr(st, kOff, kLen, kArena, sOff, sLen, true);
+            pEnd
+        } else {
+            let (trimEnd, nextLine) = yScanBlockPlainEnd(src, n, p);
+            let _ = yEmitPlainScalar(st, kOff, kLen, kArena, p, trimEnd);
+            nextLine
+        }
+    }
+}
+
+def yHandleMergeKey(st: YamlState, tblIdx: Int, pAfterColon: Int): Int = {
+    let src = st.src;
+    let n = st.n;
+    let p = ySkipSpaces(src, n, pAfterColon);
+    if (p < n && immBytesGet(src, p) == 42) {
+        let aEnd = for (i = p + 1) {
+            if (i < n) {
+                let ch = immBytesGet(src, i);
+                if (ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 35) i else continue(i + 1)
+            } else i
+        };
+        let aliasName = immBytesSliceToString(src, p + 1, aEnd - (p + 1));
+        match mapGet(st.anchors, aliasName) {
+            Some(targetIdx) -> { yMergeMapInto(st, tblIdx, targetIdx); ySkipToNextLine(src, n, aEnd) },
+            None -> yFail(st, f"undefined merge alias *{aliasName}"),
+        }
+    } else if (p < n && immBytesGet(src, p) == 91) {
+        let (targets, endP) = for (q = ySkipFlowWs(src, n, p + 1), acc = Nil) {
+            if (q >= n) (acc, yFail(st, "unterminated merge sequence"))
+            else if (immBytesGet(src, q) == 93) (acc, q + 1)
+            else if (immBytesGet(src, q) == 42) {
+                let aEnd = for (i = q + 1) {
+                    if (i < n) {
+                        let ch = immBytesGet(src, i);
+                        if (ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 44 || ch == 93) i else continue(i + 1)
+                    } else i
+                };
+                let aliasName = immBytesSliceToString(src, q + 1, aEnd - (q + 1));
+                let nextQ = ySkipFlowWs(src, n, aEnd);
+                let afterComma = if (nextQ < n && immBytesGet(src, nextQ) == 44) ySkipFlowWs(src, n, nextQ + 1) else nextQ;
+                match mapGet(st.anchors, aliasName) {
+                    Some(tid) -> continue(afterComma, Cons(tid, acc)),
+                    None -> (acc, yFail(st, f"undefined merge alias *{aliasName}")),
+                }
+            } else (acc, yFail(st, "expected *alias in merge list"))
+        };
+        if (endP < 0) -1
+        else {
+            let _ = for (xs = targets) {
+                match xs {
+                    Nil -> (),
+                    Cons(tid, tl) -> { yMergeMapInto(st, tblIdx, tid); continue(tl) },
+                }
+            };
+            ySkipToNextLine(src, n, endP)
+        }
+    } else ySkipToNextLine(src, n, p)
+}
+
+// ── Register-Resident Fast Inline Value Emitter for `key: val\n` ─────────────
+// Handles common single-line plain scalars (string, int, simple float, true/false)
+// and simple single-line plain flow arrays `[a, b]` directly into `nArr` in registers!
+// Returns `(nextLinePos, nextNLen)` or `(-1, nLen)` to fall back to `yParseAfterColon`.
+def yEmitFastInlineVal(
+    st: YamlState, nArr: MutArray Int, nLen: Int, nCap: Int,
+    kOff: Int, kLen: Int, vStart: Int
+): (Int, Int) = {
+    let src = st.src;
+    let n = st.n;
+    if (vStart >= n || kOff > 8388607 || kLen > 30 || nLen + 12 >= nCap) (-1, nLen)
+    else {
+        let vc = immBytesGet(src, vStart);
+        // Reject special YAML starters: newline, CR, '#', '&', '*', '"', '\'', '|', '>', '{', '~', '-', '+', '.'
+        if (vc == 10 || vc == 13 || vc == 35 || vc == 38 || vc == 42 || vc == 34 || vc == 39 || vc == 124 || vc == 62 || vc == 123 || vc == 126 || vc == 45 || vc == 43 || vc == 46) {
+            (-1, nLen)
+        } else if (vc == 91) {
+            // Fast single-line plain flow array `[prod, v20]\n`
+            let arrIdx = nLen;
+            let (endLen, endP, ok) = for (ap = vStart + 1, alen = nLen + 1) {
+                if (alen + 4 >= nCap || ap >= n) (alen, -1, false)
+                else {
+                    let s0 = if (immBytesGet(src, ap) == 32) ap + 1 else ap;
+                    if (s0 >= n) (alen, -1, false)
+                    else {
+                        let sc = immBytesGet(src, s0);
+                        if (sc == 93) (alen, s0 + 1, true)
+                        else if (sc == 34 || sc == 39 || sc == 91 || sc == 123 || sc == 38 || sc == 42 || sc == 10 || sc == 13 || sc == 45 || sc == 43 || sc == 46 || sc == 126 || (sc >= 48 && sc <= 57)) {
+                            (alen, -1, false)
+                        } else {
+                            let se = for (i = s0 + 1) {
+                                if (i < n) {
+                                    let ch = immBytesGet(src, i);
+                                    if (ch == 44 || ch == 93) i
+                                    else if (ch == 10 || ch == 13 || ch == 35 || ch == 91 || ch == 123 || ch == 125 || ch == 32 || ch == 9) -1
+                                    else continue(i + 1)
+                                } else -1
+                            };
+                            if (se < 0) (alen, -1, false)
+                            else {
+                                let slen = se - s0;
+                                // Avoid mis-typing plain bool/null keywords inside flow array
+                                if ((slen == 4 && (sc == 116 || sc == 84 || sc == 110 || sc == 78))
+                                    || (slen == 5 && (sc == 102 || sc == 70))
+                                    || s0 > 8388607 || slen > 511) (alen, -1, false)
+                                else {
+                                    arraySet(nArr, alen, packNode(packMeta(0, 0, TAG_STR_INL()), packStrPayload(s0, slen)));
+                                    let sep = immBytesGet(src, se);
+                                    if (sep == 44) continue(se + 1, alen + 1)
+                                    else (alen + 1, se + 1, true)
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            if (ok && endP < n && immBytesGet(src, endP) == 10) {
+                arraySet(nArr, arrIdx, packNode(packMeta(kOff, kLen, TAG_ARRAY()), endLen));
+                (endP + 1, endLen)
+            } else (-1, nLen)
+        } else if (vc >= 48 && vc <= 57) {
+            // Starts with digit: fast int, simple float (1.55), or IP-like string (10.0.0.1)
+            if (vc == 48 && vStart + 1 < n && (immBytesGet(src, vStart + 1) == 120 || immBytesGet(src, vStart + 1) == 111)) (-1, nLen)
+            else {
+                let (acc, qp) = for (i = vStart + 1, v = vc - 48) {
+                    if (i < n) {
+                        let ch = immBytesGet(src, i);
+                        if (isAsciiDigit(ch)) continue(i + 1, v * 10 + (ch - 48)) else (v, i)
+                    } else (v, i)
+                };
+                if (qp < n && immBytesGet(src, qp) == 10 && isInlineInt(acc)) {
+                    arraySet(nArr, nLen, packNode(packMeta(kOff, kLen, TAG_INT_INL()), acc));
+                    (qp + 1, nLen + 1)
+                } else if (qp < n && immBytesGet(src, qp) == 46) {
+                    let (fMant, fCnt, fp) = for (i = qp + 1, m = acc, fc = 0) {
+                        if (i < n) {
+                            let ch = immBytesGet(src, i);
+                            if (isAsciiDigit(ch)) continue(i + 1, m * 10 + (ch - 48), fc + 1) else (m, fc, i)
+                        } else (m, fc, i)
+                    };
+                    if (fp < n && immBytesGet(src, fp) == 10 && fCnt > 0 && fCnt <= 3) {
+                        let fv = if (fCnt == 1) intToFloat(fMant) * 0.1
+                            else if (fCnt == 2) intToFloat(fMant) * 0.01
+                            else intToFloat(fMant) * 0.001;
+                        let pidx = intBufPush(st.nums, floatToBits64(fv));
+                        arraySet(nArr, nLen, packNode(packMeta(kOff, kLen, TAG_FLOAT_POOL()), pidx));
+                        (fp + 1, nLen + 1)
+                    } else if (fp < n && immBytesGet(src, fp) == 46) {
+                        // Second dot (e.g. IPv4 10.0.0.1) -> guaranteed plain string!
+                        let eol = for (i = fp + 1) {
+                            if (i < n) {
+                                let ch = immBytesGet(src, i);
+                                if (ch == 10) i
+                                else if (ch == 13 || ch == 32 || ch == 9 || ch == 35) -1
+                                else continue(i + 1)
+                            } else -1
+                        };
+                        if (eol > vStart && vStart <= 8388607 && (eol - vStart) <= 511) {
+                            arraySet(nArr, nLen, packNode(packMeta(kOff, kLen, TAG_STR_INL()), packStrPayload(vStart, eol - vStart)));
+                            (eol + 1, nLen + 1)
+                        } else (-1, nLen)
+                    } else (-1, nLen)
+                } else (-1, nLen)
+            }
+        } else {
+            // Fast plain scalar until '\n' (bails to slow path on trailing ws, CR, or " #")
+            let eol = for (i = vStart + 1) {
+                if (i < n) {
+                    let ch = immBytesGet(src, i);
+                    if (ch == 10) i
+                    else if (ch == 13 || (ch == 35 && (immBytesGet(src, i - 1) == 32 || immBytesGet(src, i - 1) == 9))) -1
+                    else continue(i + 1)
+                } else -1
+            };
+            if (eol <= vStart) (-1, nLen)
+            else {
+                let lastCh = immBytesGet(src, eol - 1);
+                if (lastCh == 32 || lastCh == 9) (-1, nLen)
+                else {
+                    let vLen = eol - vStart;
+                    if (vLen == 4 && vc == 116
+                        && immBytesGet(src, vStart + 1) == 114
+                        && immBytesGet(src, vStart + 2) == 117
+                        && immBytesGet(src, vStart + 3) == 101)
+                    {
+                        arraySet(nArr, nLen, packNode(packMeta(kOff, kLen, TAG_BOOL()), 1));
+                        (eol + 1, nLen + 1)
+                    } else if (vLen == 5 && vc == 102
+                        && immBytesGet(src, vStart + 1) == 97
+                        && immBytesGet(src, vStart + 2) == 108
+                        && immBytesGet(src, vStart + 3) == 115
+                        && immBytesGet(src, vStart + 4) == 101)
+                    {
+                        arraySet(nArr, nLen, packNode(packMeta(kOff, kLen, TAG_BOOL()), 0));
+                        (eol + 1, nLen + 1)
+                    } else if ((vLen == 4 && (vc == 84 || vc == 110 || vc == 78))
+                               || (vLen == 5 && vc == 70)
+                               || vStart > 8388607 || vLen > 511)
+                    {
+                        (-1, nLen)
+                    } else {
+                        arraySet(nArr, nLen, packNode(packMeta(kOff, kLen, TAG_STR_INL()), packStrPayload(vStart, vLen)));
+                        (eol + 1, nLen + 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Fast block mapping continuation loop (register-resident `nArr`/`nLen`/`nCap`!)
+def yParseMapBodyFast(st: YamlState, tblIdx: Int, mapIndent: Int, lp0: Int, depth: Int): Int = {
+    let src = st.src;
+    let n = st.n;
+    let (endPos, finalLen) = for (
+        lp = lp0,
+        nArr = @(st.nodes.arr),
+        nLen = @(st.nodes.len),
+        nCap = @(st.nodes.cap)
+    ) {
+        if (lp >= n) (n, nLen)
+        else {
+            // Fast indent count directly from lp
+            let q = for (i = lp) {
+                if (i < n && immBytesGet(src, i) == 32) continue(i + 1) else i
+            };
+            let ind = q - lp;
+            if (q >= n) (n, nLen)
+            else {
+                let c0 = immBytesGet(src, q);
+                if (c0 == 10) continue(q + 1, nArr, nLen, nCap)
+                else if (c0 == 13 || c0 == 35) continue(ySkipToNextLine(src, n, q + 1), nArr, nLen, nCap)
+                else if (ind != mapIndent) (lp, nLen)
+                else {
+                    // Ensure node buffer headroom
+                    let (nArr1, nCap1) = if (nLen + 16 >= nCap) {
+                        st.nodes.len <- nLen;
+                        intBufGrow(st.nodes, nLen + 32);
+                        (@(st.nodes.arr), @(st.nodes.cap))
+                    } else (nArr, nCap);
+                    // Fast plain key scan to ": " (99% of YAML mapping keys)
+                    if (c0 != 34 && c0 != 39 && c0 != 45 && c0 != 91 && c0 != 123 && c0 != 38 && c0 != 42 && c0 != 124 && c0 != 62 && c0 != 60) {
+                        let colonPos = for (i = q + 1) {
+                            if (i < n) {
+                                let ch = immBytesGet(src, i);
+                                if (ch == 58) {
+                                    if (i + 1 < n && immBytesGet(src, i + 1) == 32) i
+                                    else -2
+                                } else if (ch == 10 || ch == 13 || ch == 32 || ch == 9) -2
+                                else continue(i + 1)
+                            } else -2
+                        };
+                        if (colonPos > q) {
+                            let kLen = colonPos - q;
+                            let (nextLp, nextLen) = yEmitFastInlineVal(st, nArr1, nLen, nCap1, q, kLen, colonPos + 2);
+                            if (nextLp >= 0) continue(nextLp, nArr1, nextLen, nCap1)
+                            else {
+                                st.nodes.len <- nLen;
+                                let pNext = yParseAfterColon(st, colonPos + 1, mapIndent, q, kLen, false, depth + 1);
+                                if (pNext < 0) (-1, @(st.nodes.len))
+                                else continue(pNext, @(st.nodes.arr), @(st.nodes.len), @(st.nodes.cap))
+                            }
+                        } else {
+                            // Slow key path (spaces in key, colon at EOL, or non-key)
+                            st.nodes.len <- nLen;
+                            let (isKey, fkOff, fkLen, fkArena, pAfterColon) = yScanLineKey(st, q);
+                            if (!isKey) (if (pAfterColon < 0) -1 else lp, nLen)
+                            else {
+                                let pNext = yParseAfterColon(st, pAfterColon, mapIndent, fkOff, fkLen, fkArena, depth + 1);
+                                if (pNext < 0) (-1, @(st.nodes.len))
+                                else continue(pNext, @(st.nodes.arr), @(st.nodes.len), @(st.nodes.cap))
+                            }
+                        }
+                    } else {
+                        st.nodes.len <- nLen;
+                        let (isKey, fkOff, fkLen, fkArena, pAfterColon) = yScanLineKey(st, q);
+                        if (!isKey) (if (pAfterColon < 0) -1 else lp, nLen)
+                        else {
+                            let pNext = if (!fkArena && fkLen == 2 && immBytesGet(src, fkOff) == 60 && immBytesGet(src, fkOff + 1) == 60) {
+                                yHandleMergeKey(st, tblIdx, pAfterColon)
+                            } else {
+                                yParseAfterColon(st, pAfterColon, mapIndent, fkOff, fkLen, fkArena, depth + 1)
+                            };
+                            if (pNext < 0) (-1, @(st.nodes.len))
+                            else continue(pNext, @(st.nodes.arr), @(st.nodes.len), @(st.nodes.cap))
+                        }
+                    }
+                }
+            }
+        }
+    };
+    st.nodes.len <- finalLen;
+    endPos
+}
+
+def yParseBlockMap(st: YamlState, q0: Int, mapIndent: Int, kOff: Int, kLen: Int, kArena: Bool, depth: Int): Int = {
+    let tblIdx = intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_TABLE()), 0));
+    let endPos = yParseMapBodyFast(st, tblIdx, mapIndent, q0 - mapIndent, depth);
+    ySetEndIdx(st, tblIdx, intBufLen(st.nodes));
+    endPos
+}
+
+// ── Zero-RC Loop-Invariant Block Sequence Fast Path ──────────────────────────
+// Handles contiguous compact block sequences (`- key: val\n    k2: v2\n...`) with
+// `nArr`, `numsArr`, `elemsArr` bound OUTSIDE the inner `for` loop — ZERO RC dup/drop,
+// ZERO Cell loads/stores, ZERO function calls per key-value line!
+// Any non-fast line cleanly hands off to the full general YAML 1.2 block/flow parser.
+
+def yParseBlockSeqFastChunk(st: YamlState, seqIndent: Int, qStart: Int, elemStartCount: Int): (Int, Int, Int) = {
+    let src = st.src;
+    let n = st.n;
+    let nArr = @(st.nodes.arr);
+    let nLim = @(st.nodes.cap) - 24;
+    let numsArr = @(st.nums.arr);
+    let numsLim = @(st.nums.cap) - 4;
+    let elemsArr = @(st.arrElems.arr);
+    let elemsLim = @(st.arrElems.cap) - 4;
+
+    // status: 0 = sequence ended normally, 1 = need buffer grow, 2 = hand off current item at stopPos to slow path
+    let (status, stopPos, finalNLen, finalNumsLen, finalElemsLen, finalCnt) = for (
+        lineStart = qStart - seqIndent,
+        q = qStart,
+        nLen = @(st.nodes.len),
+        numsLen = @(st.nums.len),
+        elemsLen = @(st.arrElems.len),
+        cnt = elemStartCount
+    ) {
+        if (q >= n) (0, n, nLen, numsLen, elemsLen, cnt)
+        else if (nLen >= nLim || numsLen >= numsLim || elemsLen >= elemsLim) {
+            (1, lineStart, nLen, numsLen, elemsLen, cnt)
+        } else if (immBytesGet(src, q) != 45 || q + 2 >= n || immBytesGet(src, q + 1) != 32) {
+            (2, lineStart, nLen, numsLen, elemsLen, cnt)
+        } else {
+            let pVal = q + 2;
+            let c0 = immBytesGet(src, pVal);
+            if (c0 == 32 || c0 == 9 || c0 == 10 || c0 == 13 || c0 == 35 || c0 == 45 || c0 == 91 || c0 == 123 || c0 == 34 || c0 == 39 || c0 == 38 || c0 == 42 || c0 == 124 || c0 == 62 || c0 == 60) {
+                (2, lineStart, nLen, numsLen, elemsLen, cnt)
+            } else {
+                // Check first key on `- key: val` line
+                let colon0 = for (i = pVal + 1) {
+                    if (i < n) {
+                        let ch = immBytesGet(src, i);
+                        if (ch == 58) {
+                            if (i + 1 < n && immBytesGet(src, i + 1) == 32) i else -2
+                        } else if (ch == 10 || ch == 13 || ch == 32 || ch == 9) -2
+                        else continue(i + 1)
+                    } else -2
+                };
+                if (colon0 <= pVal) (2, lineStart, nLen, numsLen, elemsLen, cnt)
+                else {
+                    let tblIdx = nLen;
+                    let itemIndent = seqIndent + 2;
+                    // Inner loop parses `- k0: v0` (first=true) and all subsequent indented `k: v` lines!
+                    let (okItem, nextLineP, outNLen, outNumsLen) = for (
+                        isFirst = true,
+                        lp = lineStart,
+                        kp = pVal,
+                        colP = colon0,
+                        curNLen = tblIdx + 1,
+                        curNumsLen = numsLen
+                    ) {
+                        let kLen = colP - kp;
+                        let vStart = colP + 2;
+                        if (curNLen + 12 >= nLim + 24 || curNumsLen >= numsLim || kp > 8388607 || kLen > 30 || vStart >= n) {
+                            (false, lp, curNLen, curNumsLen)
+                        } else {
+                            let vc = immBytesGet(src, vStart);
+                            let (afterLine, nextNLen, nextNumsLen) = if (vc == 10 || vc == 13 || vc == 35 || vc == 38 || vc == 42 || vc == 34 || vc == 39 || vc == 124 || vc == 62 || vc == 123 || vc == 126 || vc == 45 || vc == 43 || vc == 46) {
+                                (-1, curNLen, curNumsLen)
+                            } else if (vc == 91) {
+                                // Fast plain flow array `[prod, v20]\n`
+                                let arrIdx = curNLen;
+                                let (endLen, endP, okArr) = for (ap = vStart + 1, alen = curNLen + 1) {
+                                    if (alen >= nLim + 16 || ap >= n) (alen, -1, false)
+                                    else {
+                                        let s0 = if (immBytesGet(src, ap) == 32) ap + 1 else ap;
+                                        if (s0 >= n) (alen, -1, false)
+                                        else {
+                                            let sc = immBytesGet(src, s0);
+                                            if (sc == 93) (alen, s0 + 1, true)
+                                            else if (sc == 34 || sc == 39 || sc == 91 || sc == 123 || sc == 38 || sc == 42 || sc == 10 || sc == 13 || sc == 45 || sc == 43 || sc == 46 || sc == 126 || (sc >= 48 && sc <= 57)) {
+                                                (alen, -1, false)
+                                            } else {
+                                                let se = for (i = s0 + 1) {
+                                                    if (i < n) {
+                                                        let ch = immBytesGet(src, i);
+                                                        if (ch == 44 || ch == 93) i
+                                                        else if (ch == 10 || ch == 13 || ch == 35 || ch == 91 || ch == 123 || ch == 125 || ch == 32 || ch == 9) -1
+                                                        else continue(i + 1)
+                                                    } else -1
+                                                };
+                                                if (se < 0) (alen, -1, false)
+                                                else {
+                                                    let slen = se - s0;
+                                                    if ((slen == 4 && (sc == 116 || sc == 84 || sc == 110 || sc == 78))
+                                                        || (slen == 5 && (sc == 102 || sc == 70))
+                                                        || s0 > 8388607 || slen > 511) (alen, -1, false)
+                                                    else {
+                                                        arraySet(nArr, alen, packNode(packMeta(0, 0, TAG_STR_INL()), packStrPayload(s0, slen)));
+                                                        if (immBytesGet(src, se) == 44) continue(se + 1, alen + 1)
+                                                        else (alen + 1, se + 1, true)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                };
+                                if (okArr && endP < n && immBytesGet(src, endP) == 10) {
+                                    arraySet(nArr, arrIdx, packNode(packMeta(kp, kLen, TAG_ARRAY()), endLen));
+                                    (endP + 1, endLen, curNumsLen)
+                                } else (-1, curNLen, curNumsLen)
+                            } else if (vc >= 48 && vc <= 57) {
+                                if (vc == 48 && vStart + 1 < n && (immBytesGet(src, vStart + 1) == 120 || immBytesGet(src, vStart + 1) == 111)) {
+                                    (-1, curNLen, curNumsLen)
+                                } else {
+                                    let (acc, qp) = for (i = vStart + 1, v = vc - 48) {
+                                        if (i < n) {
+                                            let ch = immBytesGet(src, i);
+                                            if (isAsciiDigit(ch)) continue(i + 1, v * 10 + (ch - 48)) else (v, i)
+                                        } else (v, i)
+                                    };
+                                    if (qp < n && immBytesGet(src, qp) == 10 && isInlineInt(acc)) {
+                                        arraySet(nArr, curNLen, packNode(packMeta(kp, kLen, TAG_INT_INL()), acc));
+                                        (qp + 1, curNLen + 1, curNumsLen)
+                                    } else if (qp < n && immBytesGet(src, qp) == 46) {
+                                        let (fMant, fCnt, fp) = for (i = qp + 1, m = acc, fc = 0) {
+                                            if (i < n) {
+                                                let ch = immBytesGet(src, i);
+                                                if (isAsciiDigit(ch)) continue(i + 1, m * 10 + (ch - 48), fc + 1) else (m, fc, i)
+                                            } else (m, fc, i)
+                                        };
+                                        if (fp < n && immBytesGet(src, fp) == 10 && fCnt > 0 && fCnt <= 3) {
+                                            let fv = if (fCnt == 1) intToFloat(fMant) * 0.1
+                                                else if (fCnt == 2) intToFloat(fMant) * 0.01
+                                                else intToFloat(fMant) * 0.001;
+                                            arraySet(numsArr, curNumsLen, floatToBits64(fv));
+                                            arraySet(nArr, curNLen, packNode(packMeta(kp, kLen, TAG_FLOAT_POOL()), curNumsLen));
+                                            (fp + 1, curNLen + 1, curNumsLen + 1)
+                                        } else if (fp < n && immBytesGet(src, fp) == 46) {
+                                            let eol = for (i = fp + 1) {
+                                                if (i < n) {
+                                                    let ch = immBytesGet(src, i);
+                                                    if (ch == 10) i
+                                                    else if (ch == 13 || ch == 32 || ch == 9 || ch == 35) -1
+                                                    else continue(i + 1)
+                                                } else -1
+                                            };
+                                            if (eol > vStart && vStart <= 8388607 && (eol - vStart) <= 511) {
+                                                arraySet(nArr, curNLen, packNode(packMeta(kp, kLen, TAG_STR_INL()), packStrPayload(vStart, eol - vStart)));
+                                                (eol + 1, curNLen + 1, curNumsLen)
+                                            } else (-1, curNLen, curNumsLen)
+                                        } else (-1, curNLen, curNumsLen)
+                                    } else (-1, curNLen, curNumsLen)
+                                }
+                            } else {
+                                // Z3-verified 8-byte SWAR plain-scalar EOL scanner (catches '\n', '\r', '#', control chars)
+                                let lim8 = n - 8;
+                                let hit8 = for (si = vStart) {
+                                    if (si <= lim8) {
+                                        let w = immBytesReadI64Le(src, si);
+                                        let m = swarHasLess32(w) | swarHasZeroByte(w ^ 0x2323232323232323);
+                                        if (m != 0) si + swarFirstHitByte(m)
+                                        else continue(si + 8)
+                                    } else si
+                                };
+                                let eol = if (hit8 < n && immBytesGet(src, hit8) == 10) hit8
+                                    else for (i = hit8) {
+                                        if (i < n) {
+                                            let ch = immBytesGet(src, i);
+                                            if (ch == 10) i
+                                            else if (ch == 13 || (ch == 35 && i > vStart && (immBytesGet(src, i - 1) == 32 || immBytesGet(src, i - 1) == 9))) -1
+                                            else continue(i + 1)
+                                        } else -1
+                                    };
+                                if (eol <= vStart) (-1, curNLen, curNumsLen)
+                                else {
+                                    let lastCh = immBytesGet(src, eol - 1);
+                                    if (lastCh == 32 || lastCh == 9) (-1, curNLen, curNumsLen)
+                                    else {
+                                        let vLen = eol - vStart;
+                                        if (vLen == 4 && vc == 116 && vStart + 8 <= n
+                                            && (immBytesReadI64Le(src, vStart) & 0xFFFFFFFFFF) == 0x0A65757274)
+                                        {
+                                            arraySet(nArr, curNLen, packNode(packMeta(kp, kLen, TAG_BOOL()), 1));
+                                            (eol + 1, curNLen + 1, curNumsLen)
+                                        } else if (vLen == 5 && vc == 102 && vStart + 8 <= n
+                                            && (immBytesReadI64Le(src, vStart) & 0xFFFFFFFFFFFF) == 0x0A65736C6166)
+                                        {
+                                            arraySet(nArr, curNLen, packNode(packMeta(kp, kLen, TAG_BOOL()), 0));
+                                            (eol + 1, curNLen + 1, curNumsLen)
+                                        } else if ((vLen == 4 && (vc == 84 || vc == 110 || vc == 78))
+                                                   || (vLen == 5 && vc == 70)
+                                                   || vStart > 8388607 || vLen > 511)
+                                        {
+                                            (-1, curNLen, curNumsLen)
+                                        } else {
+                                            arraySet(nArr, curNLen, packNode(packMeta(kp, kLen, TAG_STR_INL()), packStrPayload(vStart, vLen)));
+                                            (eol + 1, curNLen + 1, curNumsLen)
+                                        }
+                                    }
+                                }
+                            };
+                            if (afterLine < 0) (false, lp, curNLen, curNumsLen)
+                            else if (afterLine >= n) (true, n, nextNLen, nextNumsLen)
+                            else {
+                                // Check if next line has exact `itemIndent` spaces followed by a plain key!
+                                let nq = afterLine + itemIndent;
+                                let indOk = if (itemIndent == 4 && afterLine + 8 <= n) {
+                                    (immBytesReadI64Le(src, afterLine) & 0xFFFFFFFF) == 0x20202020
+                                } else if (itemIndent == 2 && afterLine + 8 <= n) {
+                                    (immBytesReadI64Le(src, afterLine) & 0xFFFF) == 0x2020
+                                } else nq < n && for (si = afterLine) {
+                                    if (si < nq) {
+                                        if (immBytesGet(src, si) == 32) continue(si + 1) else false
+                                    } else true
+                                };
+                                if (!indOk || nq >= n) (true, afterLine, nextNLen, nextNumsLen)
+                                else {
+                                    let nc0 = immBytesGet(src, nq);
+                                    if (nc0 == 32 || nc0 == 9 || nc0 == 10 || nc0 == 13 || nc0 == 35 || nc0 == 45 || nc0 == 91 || nc0 == 123 || nc0 == 34 || nc0 == 39 || nc0 == 38 || nc0 == 42 || nc0 == 124 || nc0 == 62 || nc0 == 60) {
+                                        (false, lp, curNLen, curNumsLen)
+                                    } else {
+                                        // 8-byte SWAR scan for ':' (0x3A) in plain key!
+                                        let nextCol = if (nq + 8 <= n) {
+                                            let kw = immBytesReadI64Le(src, nq);
+                                            let km = swarHasZeroByte(kw ^ 0x3A3A3A3A3A3A3A3A)
+                                                | swarHasZeroByte(kw ^ 0x2020202020202020)
+                                                | swarHasLess32(kw);
+                                            if (km != 0) {
+                                                let ci = nq + swarFirstHitByte(km);
+                                                if (ci > nq && ci + 1 < n && immBytesGet(src, ci) == 58 && immBytesGet(src, ci + 1) == 32) ci
+                                                else -2
+                                            } else for (i = nq + 8) {
+                                                if (i < n) {
+                                                    let ch = immBytesGet(src, i);
+                                                    if (ch == 58) {
+                                                        if (i + 1 < n && immBytesGet(src, i + 1) == 32) i else -2
+                                                    } else if (ch == 10 || ch == 13 || ch == 32 || ch == 9) -2
+                                                    else continue(i + 1)
+                                                } else -2
+                                            }
+                                        } else for (i = nq + 1) {
+                                            if (i < n) {
+                                                let ch = immBytesGet(src, i);
+                                                if (ch == 58) {
+                                                    if (i + 1 < n && immBytesGet(src, i + 1) == 32) i else -2
+                                                } else if (ch == 10 || ch == 13 || ch == 32 || ch == 9) -2
+                                                else continue(i + 1)
+                                            } else -2
+                                        };
+                                        if (nextCol > nq) continue(false, afterLine, nq, nextCol, nextNLen, nextNumsLen)
+                                        else (false, lp, curNLen, curNumsLen)
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    if (!okItem) (2, lineStart, nLen, numsLen, elemsLen, cnt)
+                    else {
+                        // Commit compact mapping node + element index!
+                        arraySet(nArr, tblIdx, packNode(packMeta(0, 0, TAG_TABLE()), outNLen));
+                        arraySet(elemsArr, elemsLen, intToI32(tblIdx));
+                        if (nextLineP >= n) (0, n, outNLen, outNumsLen, elemsLen + 1, cnt + 1)
+                        else {
+                            // Fast check for next `- ` at `seqIndent` (single 32-bit SWAR check for common 2-space indent!)
+                            let nq = nextLineP + seqIndent;
+                            let spOk = if (seqIndent == 2 && nextLineP + 8 <= n) {
+                                (immBytesReadI64Le(src, nextLineP) & 0xFFFFFFFF) == 0x202D2020
+                            } else nq < n && immBytesGet(src, nq) == 45 && for (si = nextLineP) {
+                                if (si < nq) {
+                                    if (immBytesGet(src, si) == 32) continue(si + 1) else false
+                                } else true
+                            };
+                            if (spOk) continue(nextLineP, nq, outNLen, outNumsLen, elemsLen + 1, cnt + 1)
+                            else (2, nextLineP, outNLen, outNumsLen, elemsLen + 1, cnt + 1)
+                        }
+                    }
+                }
+            }
+        }
+    };
+    st.nodes.len <- finalNLen;
+    st.nums.len <- finalNumsLen;
+    st.arrElems.len <- finalElemsLen;
+    (status, stopPos, finalCnt)
+}
+
+// Parse block sequence starting at `-` at `(q0, seqIndent)`
+def yParseBlockSeq(st: YamlState, q0: Int, seqIndent: Int, kOff: Int, kLen: Int, kArena: Bool, depth: Int): Int = {
+    let src = st.src;
+    let n = st.n;
+    let arrIdx = intBufPush(st.nodes, packNode(yAllocKeyMeta(st, kOff, kLen, kArena, TAG_ARRAY()), 0));
+    let elemStart = i32BufLen(st.arrElems);
+    let (endPos, elemCount) = for (q = q0, ind = seqIndent, lineStart = q0 - seqIndent, cnt = 0) {
+        if (ind != seqIndent || q >= n) (lineStart, cnt)
+        else if (immBytesGet(src, q) != 45) (lineStart, cnt)
+        else {
+            // Try zero-RC loop-invariant fast chunk for contiguous compact `- key: val` sequences!
+            if (@(st.nodes.len) + 32 >= @(st.nodes.cap)) intBufGrow(st.nodes, @(st.nodes.len) + 64);
+            if (@(st.nums.len) + 8 >= @(st.nums.cap)) intBufGrow(st.nums, @(st.nums.len) + 32);
+            if (@(st.arrElems.len) + 8 >= @(st.arrElems.cap)) i32BufGrow(st.arrElems, @(st.arrElems.len) + 32);
+            let (fStatus, fStopLine, fCnt) = yParseBlockSeqFastChunk(st, seqIndent, q, cnt);
+            if (fStatus == 0) (fStopLine, fCnt)
+            else if (fStatus == 1) {
+                continue(fStopLine + seqIndent, seqIndent, fStopLine, fCnt)
+            } else {
+                // Re-sync from `fStopLine` if fast chunk made progress
+                let (sq, sind, sLine) = if (fCnt > cnt) {
+                    let (nq, nind) = yNextContentLine(src, n, fStopLine);
+                    (nq, nind, fStopLine)
+                } else (q, ind, lineStart);
+                if (sind != seqIndent || sq >= n || immBytesGet(src, sq) != 45) (sLine, fCnt)
+                else {
+                    let p1 = sq + 1;
+                    let isDash = p1 >= n || immBytesGet(src, p1) == 32 || immBytesGet(src, p1) == 9 || immBytesGet(src, p1) == 10 || immBytesGet(src, p1) == 13;
+                    if (!isDash) (sLine, fCnt)
+                    else {
+                        let elemIdx = intBufLen(st.nodes);
+                        let _ = i32BufPush(st.arrElems, elemIdx);
+                        let pVal = ySkipSpaces(src, n, p1);
+                        let pNextLine = if (pVal >= n || immBytesGet(src, pVal) == 10 || immBytesGet(src, pVal) == 13 || immBytesGet(src, pVal) == 35) {
+                            let nl = if (pVal < n && immBytesGet(src, pVal) == 10) pVal + 1 else ySkipToNextLine(src, n, pVal);
+                            let (nq, nind) = yNextContentLine(src, n, nl);
+                            if (nind > seqIndent) yParseBlockNode(st, nq, nind, 0, 0, false, depth + 1)
+                            else { let _ = yEmitNull(st, 0, 0, false); nl }
+                        } else {
+                            let itemIndent = seqIndent + (pVal - sq);
+                            let c = immBytesGet(src, pVal);
+                            if (c == 45 && (pVal + 1 >= n || immBytesGet(src, pVal + 1) == 32 || immBytesGet(src, pVal + 1) == 9 || immBytesGet(src, pVal + 1) == 10 || immBytesGet(src, pVal + 1) == 13)) {
+                                yParseBlockSeq(st, pVal, itemIndent, 0, 0, false, depth + 1)
+                            } else if (c == 91 || c == 123) {
+                                let pe = yParseFlowValue(st, pVal, 0, 0, false, depth + 1);
+                                if (pe < 0) -1 else ySkipToNextLine(src, n, pe)
+                            } else {
+                                let (isKey, fkOff, fkLen, fkArena, pAfterColon) = yScanLineKey(st, pVal);
+                                if (isKey) {
+                                    let tblIdx = intBufPush(st.nodes, packNode(packMeta(0, 0, TAG_TABLE()), 0));
+                                    let pLine2 = if (!fkArena && fkLen == 2 && immBytesGet(src, fkOff) == 60 && immBytesGet(src, fkOff + 1) == 60) {
+                                        yHandleMergeKey(st, tblIdx, pAfterColon)
+                                    } else {
+                                        yParseAfterColon(st, pAfterColon, itemIndent, fkOff, fkLen, fkArena, depth + 1)
+                                    };
+                                    let afterMap = if (pLine2 < 0) -1 else yParseMapBodyFast(st, tblIdx, itemIndent, pLine2, depth);
+                                    ySetEndIdx(st, tblIdx, intBufLen(st.nodes));
+                                    afterMap
+                                } else if (c == 34) {
+                                    let (sOff, sLen, sAr, pe) = yParseDqStr(st, pVal + 1);
+                                    if (pe < 0) -1 else { let _ = yEmitStr(st, 0, 0, false, sOff, sLen, sAr); ySkipToNextLine(src, n, pe) }
+                                } else if (c == 39) {
+                                    let (sOff, sLen, sAr, pe) = yParseSqStr(st, pVal + 1);
+                                    if (pe < 0) -1 else { let _ = yEmitStr(st, 0, 0, false, sOff, sLen, sAr); ySkipToNextLine(src, n, pe) }
+                                } else if (c == 124 || c == 62) {
+                                    let (sOff, sLen, pe) = yParseBlockScalar(st, pVal, seqIndent, c == 62);
+                                    let _ = yEmitStr(st, 0, 0, false, sOff, sLen, true);
+                                    pe
+                                } else if (c == 42) {
+                                    let aEnd = for (i = pVal + 1) {
+                                        if (i < n && immBytesGet(src, i) > 32) continue(i + 1) else i
+                                    };
+                                    let aliasName = immBytesSliceToString(src, pVal + 1, aEnd - (pVal + 1));
+                                    match mapGet(st.anchors, aliasName) {
+                                        Some(tid) -> {
+                                            let _ = intBufPush(st.nodes, packNode(packMeta(0, 0, TAG_ALIAS()), tid));
+                                            ySkipToNextLine(src, n, aEnd)
+                                        },
+                                        None -> yFail(st, f"undefined YAML alias *{aliasName}"),
+                                    }
+                                } else {
+                                    let (trimEnd, nl) = yScanBlockPlainEnd(src, n, pVal);
+                                    let _ = yEmitPlainScalar(st, 0, 0, false, pVal, trimEnd);
+                                    nl
+                                }
+                            }
+                        };
+                        if (pNextLine < 0) (-1, fCnt + 1)
+                        else {
+                            let (nq, nind) = yNextContentLine(src, n, pNextLine);
+                            if (nind < 0) (n, fCnt + 1)
+                            else continue(nq, nind, pNextLine, fCnt + 1)
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let endNode = intBufLen(st.nodes);
+    if (elemCount >= 16) {
+        let aid = intBufLen(st.arrMeta) / 3;
+        let _ = intBufPush(st.arrMeta, endNode);
+        let _ = intBufPush(st.arrMeta, elemStart);
+        let _ = intBufPush(st.arrMeta, elemCount);
+        let orig = intBufGet(st.nodes, arrIdx);
+        let lowMeta = (orig & 268435455) | (TAG_ARRAY_IDX() << 28);
+        intBufSet(st.nodes, arrIdx, packNode(lowMeta, aid))
+    } else {
+        if (i32BufLen(st.arrElems) == elemStart + elemCount) { st.arrElems.len <- elemStart };
+        ySetEndIdx(st, arrIdx, endNode)
+    };
+    endPos
+}
+
+def yParseBlockNode(st: YamlState, q: Int, indent: Int, kOff: Int, kLen: Int, kArena: Bool, depth: Int): Int = {
+    if (depth > 128) yFail(st, "YAML nesting depth exceeded")
+    else {
+        let src = st.src;
+        let n = st.n;
+        let c = immBytesGet(src, q);
+        if (c == 45 && (q + 1 >= n || immBytesGet(src, q + 1) == 32 || immBytesGet(src, q + 1) == 9 || immBytesGet(src, q + 1) == 10 || immBytesGet(src, q + 1) == 13)) {
+            yParseBlockSeq(st, q, indent, kOff, kLen, kArena, depth + 1)
+        } else if (c == 91 || c == 123) {
+            let pe = yParseFlowValue(st, q, kOff, kLen, kArena, depth + 1);
+            if (pe < 0) -1 else ySkipToNextLine(src, n, pe)
+        } else {
+            let (isKey, _, _, _, _) = yScanLineKey(st, q);
+            if (isKey) yParseBlockMap(st, q, indent, kOff, kLen, kArena, depth + 1)
+            else if (c == 34) {
+                let (sOff, sLen, sAr, pe) = yParseDqStr(st, q + 1);
+                if (pe < 0) -1 else { let _ = yEmitStr(st, kOff, kLen, kArena, sOff, sLen, sAr); ySkipToNextLine(src, n, pe) }
+            } else if (c == 39) {
+                let (sOff, sLen, sAr, pe) = yParseSqStr(st, q + 1);
+                if (pe < 0) -1 else { let _ = yEmitStr(st, kOff, kLen, kArena, sOff, sLen, sAr); ySkipToNextLine(src, n, pe) }
+            } else {
+                let (trimEnd, nl) = yScanBlockPlainEnd(src, n, q);
+                let _ = yEmitPlainScalar(st, kOff, kLen, kArena, q, trimEnd);
+                nl
+            }
+        }
+    }
+}
+
+// ── Top-Level YAML 1.2 Parser Entrypoint ─────────────────────────────────────
+
+pub def parseYaml(src: ImmBytes): CfgDoc / Fail String = {
+    let n = immBytesLen(src);
+    let estNodes = (n / 13) + 64;
+    let estNums = (n / 140) + 64;
+    let estElems = (n / 145) + 64;
+    let st = YamlState {
+        src,
+        n,
+        nodes: intBufNew(estNodes),
+        nums: intBufNew(estNums),
+        extras: intBufNew(64),
+        arena: bytesWithCap(64),
+        arrMeta: intBufNew(64),
+        arrElems: i32BufNew(estElems),
+        tblMeta: intBufNew(64),
+        extLinks: intBufNew(64),
+        anchors: mapNew(),
+        errMsg: cell "",
+        hasErr: cell false,
+    };
+    let (q, indent) = yNextContentLine(src, n, 0);
+    if (indent < 0) {
+        let _ = yEmitNull(st, 0, 0, false);
+        ()
+    } else {
+        let res = yParseBlockNode(st, q, indent, 0, 0, false, 0);
+        if (res < 0 || @(st.hasErr)) Fail.fail(@(st.errMsg))
+    };
+    CfgDoc {
+        src,
+        srcLen: n,
+        nodes: @(st.nodes.arr),
+        nodeCount: intBufLen(st.nodes),
+        nums: @(st.nums.arr),
+        extras: @(st.extras.arr),
+        arena: st.arena,
+        arrMeta: @(st.arrMeta.arr),
+        arrElems: @(st.arrElems.arr),
+        tblMeta: @(st.tblMeta.arr),
+        extLinks: @(st.extLinks.arr),
+        lastWins: true,
+    }
+}

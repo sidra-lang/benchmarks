@@ -1,0 +1,21 @@
+[package]
+name = "rust-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+toml = "0.8"
+yaml-rust2 = "0.10"
+
+[[bin]]
+name = "rust_toml"
+path = "src/bench_toml.rs"
+
+[[bin]]
+name = "rust_yaml"
+path = "src/bench_yaml.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
