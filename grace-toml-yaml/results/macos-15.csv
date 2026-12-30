@@ -1,0 +1,13 @@
+format,key,label,e2e_ms,pure_ms,pure_gbps,rss_mib,vs_sidra_e2e,vs_sidra_rss
+toml,sidra,Sidra 0.10.0 (8B tape),13.129,9.397,0.800,13.42,1.00,1.00
+toml,grace,Grace 0.3.8 (std.toml),45.207,23.208,0.324,24.92,3.44,1.86
+toml,zig,Zig 0.14.1 (zig-toml),57.280,47.712,0.158,82.97,4.36,6.18
+toml,cpp,C++ (toml++),101.800,65.515,0.115,84.80,7.75,6.32
+toml,odin,Odin (Up05/toml_parser),350.609,337.378,0.022,282.31,26.70,21.04
+toml,rust,Rust 1.100 (toml 0.8),498.660,472.923,0.016,296.16,37.98,22.07
+yaml,sidra,Sidra 0.10.0 (8B tape),12.154,9.291,0.810,13.39,1.00,1.00
+yaml,grace,Grace 0.3.8 (std.yaml),56.651,30.983,0.243,24.92,4.66,1.86
+yaml,cpp,C++ (rapidyaml 0.16),112.181,64.654,0.116,94.81,9.23,7.08
+yaml,zig,Zig 0.14.1 (zig-yaml),163.016,126.970,0.059,328.06,13.41,24.50
+yaml,odin,Odin (libyaml),300.973,256.000,0.029,196.22,24.76,14.65
+yaml,rust,Rust 1.100 (yaml-rust2),390.795,343.636,0.022,104.97,32.15,7.84

@@ -105,13 +105,16 @@ def row_html(title: str, desc: str, sidra: dict, grace: dict, opp: dict, is_firs
 
 
 def short_cpu_label(cpu: str, runner: str) -> str:
-    c = cpu.replace("(Virtual)", "").strip()
+    c = cpu.replace("(Virtual)", "").replace("(R)", "").replace("(TM)", "").strip()
+    c = " ".join(c.split())
     if "EPYC" in c:
-        # e.g. "AMD EPYC 7763 64-Core Processor" -> "AMD EPYC 7763"
         parts = c.split()
         c = " ".join(parts[:3])
+    if "Intel Xeon" in c:
+        c = c.replace("Intel Xeon", "Xeon")
     if runner:
-        return f"{c} · {runner}"
+        r = runner.replace("GitHub Actions ", "CI ")
+        return f"{c} ({r})"
     return c
 
 
@@ -261,7 +264,7 @@ def build_html(data: dict) -> str:
     margin-bottom: 20px;
   }}
   .subtitle {{
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 500;
     color: #777269;
     letter-spacing: -0.01em;
@@ -464,7 +467,7 @@ def build_html(data: dict) -> str:
   </div>
 
   <div class="sub-row">
-    <div class="subtitle">E2E Read + Parse + Query · {html.escape(hw_label)} · lower is better</div>
+    <div class="subtitle">E2E Parse+Query · {html.escape(hw_label)} · lower is better</div>
     <div class="legend">
       <span class="leg-item sidra"><span class="swatch sidra"></span>{html.escape(sidra_legend)}</span>
       <span class="leg-item grace"><span class="swatch grace"></span>{html.escape(grace_legend)}</span>

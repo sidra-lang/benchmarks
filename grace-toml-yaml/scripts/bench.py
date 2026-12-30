@@ -267,11 +267,18 @@ def format_summary_md(payload: dict, toml_order: list, yaml_order: list) -> str:
     c = payload["corpora"]
     sv = payload.get("sidra_verification", {})
 
-    def fmt_ver(raw: str, sha: str = "") -> str:
+    def fmt_ver(raw: str, sha: str = "", extra: str = "") -> str:
         s = raw or "n/a"
+        # Strip leading absolute path from tools like `/Users/runner/.../odin version ...`
+        if s.startswith("/") and " version " in s:
+            s = "odin version " + s.split(" version ", 1)[1]
+        parts = []
         if sha:
-            s += f" (`{sha[:10]}`)"
-        return s
+            parts.append(f"`{sha[:10]}`")
+        if extra:
+            parts.append(extra)
+        suffix = f" ({', '.join(parts)})" if parts else ""
+        return f"`{s}`{suffix}"
 
     lines = [
         "## Sidra vs Grace / TOML v1.0.0 & YAML 1.2 Benchmark",
@@ -281,12 +288,12 @@ def format_summary_md(payload: dict, toml_order: list, yaml_order: list) -> str:
         f"| **Runner / OS** | `{payload.get('runner') or payload['os']}` (`{payload['os']}`) |",
         f"| **CPU** | `{payload['cpu']}` |",
         f"| **Protocol** | Isolated C `vfork() + execvp() + wait4()`, `{payload['runs']}`-run ABBA interleaved median, `100%` byte-for-byte stdout parity |",
-        f"| **Sidra** | `{fmt_ver(v.get('sidra_raw') or v.get('sidra', ''), v.get('sidra_sha', ''))}` (`-O3 --single-cgu`) |",
-        f"| **Grace** | `{fmt_ver(v.get('grace_raw') or v.get('grace', ''), v.get('grace_sha', ''))}` (`--release`) |",
-        f"| **C++** | `{v.get('clang_raw') or 'clang++'}` (`-O3`, `toml++` / `rapidyaml 0.16`) |",
-        f"| **Zig** | `{v.get('zig_raw') or v.get('zig', '')}` (`-OReleaseFast`, `zig-toml` / `kubkon/zig-yaml`) |",
-        f"| **Odin** | `{v.get('odin_raw') or 'odin'}` (`-o:speed`, `Up05/toml_parser` / `libyaml`) |",
-        f"| **Rust** | `{v.get('rust_raw') or v.get('rust', '')}` (`--release lto=true`, `toml 0.8` / `yaml-rust2`) |",
+        f"| **Sidra** | {fmt_ver(v.get('sidra_raw') or v.get('sidra', ''), v.get('sidra_sha', ''), '`-O3 --single-cgu`')} |",
+        f"| **Grace** | {fmt_ver(v.get('grace_raw') or v.get('grace', ''), v.get('grace_sha', ''), '`--release`')} |",
+        f"| **C++** | {fmt_ver(v.get('clang_raw') or 'clang++', '', '`-O3`, `toml++` / `rapidyaml 0.16`')} |",
+        f"| **Zig** | {fmt_ver(v.get('zig_raw') or v.get('zig', ''), '', '`-OReleaseFast`, `zig-toml` / `kubkon/zig-yaml`')} |",
+        f"| **Odin** | {fmt_ver(v.get('odin_raw') or 'odin', '', '`-o:speed`, `Up05/toml_parser` / `libyaml`')} |",
+        f"| **Rust** | {fmt_ver(v.get('rust_raw') or v.get('rust', ''), '', '`--release lto=true`, `toml 0.8` / `yaml-rust2`')} |",
     ]
     if payload.get("github_run_url"):
         lines.append(f"| **CI Run** | {payload['github_run_url']} |")
