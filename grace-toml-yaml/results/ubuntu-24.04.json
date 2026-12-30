@@ -1,8 +1,8 @@
 {
-  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "cpu": "AMD EPYC 9V45 96-Core Processor",
   "os": "Linux x86_64",
   "runner": "GitHub Actions ubuntu-24.04",
-  "github_run_url": "https://github.com/sidra-lang/benchmarks/actions/runs/52789589879",
+  "github_run_url": "https://github.com/sidra-lang/benchmarks/actions/runs/52800979279",
   "runs": 5,
   "warmup": 1,
   "versions": {
@@ -31,276 +31,286 @@
     "yaml_sha256": "e3ff85ec7bc97dc57cf0c9adb9e445a1d302a875a1c27f5a9f5be091491e997e"
   },
   "sidra_verification": {
-    "verify_bench_toml.sdr": "VERIFIED: src/bench_toml.sdr (19 functions, 19 obligations proved, cached=0, solved=19, 0 orphan)",
-    "verify_bench_yaml.sdr": "VERIFIED: src/bench_yaml.sdr (16 functions, 16 obligations proved, cached=16, solved=0, 0 orphan)",
+    "verify_bench_toml.sdr": "VERIFIED: src/bench_toml.sdr (4 functions, 0 obligations proved, cached=0, solved=0)",
+    "verify_bench_yaml.sdr": "VERIFIED: src/bench_yaml.sdr (4 functions, 0 obligations proved, cached=0, solved=0)",
     "spec_tests": [
-      "PASS: TOML v1.0.0 exhaustive spec tests",
-      "PASS: YAML 1.2 exhaustive spec tests"
+      "PASS: Official toml.sdr v0.3.0 TOML v1.0.0 spec tests",
+      "PASS: Official yaml.sdr v0.3.0 YAML 1.2 spec tests"
     ],
     "effects_sidra_toml": [
-      "Effect Report (2 concrete instance(s), 0 promoted handler(s), budget_fallback: false, spec_budget_limit: 4096)",
+      "Effect Report (5 concrete instance(s), 0 promoted handler(s), budget_fallback: false, spec_budget_limit: 4096)",
+      "parsec.direct.ParseAbort -> L2",
+      "parsec.direct.ParseCursor [parsec.byte.ByteCursor] -> L1",
       "std.eff.Fail [String] -> L2",
-      "tape.QueryOut -> L1"
+      "toml.doc_tape.ChildVisit -> L1",
+      "toml.doc_tape.QueryOut -> L1"
     ],
     "effects_sidra_yaml": [
-      "Effect Report (2 concrete instance(s), 0 promoted handler(s), budget_fallback: false, spec_budget_limit: 4096)",
+      "Effect Report (5 concrete instance(s), 0 promoted handler(s), budget_fallback: false, spec_budget_limit: 4096)",
+      "parsec.direct.ParseAbort -> L2",
+      "parsec.direct.ParseCursor [parsec.byte.ByteCursor] -> L1",
       "std.eff.Fail [String] -> L2",
-      "tape.QueryOut -> L1"
+      "yaml.doc_tape.ChildVisit -> L1",
+      "yaml.doc_tape.QueryOut -> L1"
     ]
+  },
+  "compliance": {
+    "toml_test": "  valid tests: 205 passed,  0 failed;invalid tests: 474 passed,  0 failed;",
+    "yaml_test_suite": "valid 177/256 (69.1%), invalid 51/94 (54.3%), total 228/350 (65.1%)"
   },
   "toml": {
     "sidra": {
-      "e2e_ms": 8.811,
+      "e2e_ms": 12.292,
       "e2e_runs": [
-        9.016,
-        9.024,
-        8.811,
-        8.636,
-        8.426
+        12.292,
+        12.225,
+        12.138,
+        21.749,
+        24.636
       ],
-      "pure_ms": 7.953,
+      "pure_ms": 11.141,
       "pure_runs": [
-        8.01,
-        8.024,
-        7.953,
-        7.72,
-        7.614
+        11.141,
+        11.042,
+        11.024,
+        19.865,
+        22.567
       ],
-      "pure_gbps": 0.946,
-      "rss_mib": 13.97,
+      "pure_gbps": 0.675,
+      "rss_mib": 16.71,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "grace": {
-      "e2e_ms": 26.612,
+      "e2e_ms": 17.457,
       "e2e_runs": [
-        27.745,
-        27.477,
-        26.393,
-        26.612,
-        25.813
+        17.567,
+        16.574,
+        16.405,
+        17.457,
+        29.439
       ],
-      "pure_ms": 17.918,
+      "pure_ms": 13.63,
       "pure_runs": [
-        18.575,
-        18.046,
-        17.918,
-        17.73,
-        17.817
+        13.63,
+        13.579,
+        13.55,
+        13.883,
+        23.636
       ],
-      "pure_gbps": 0.42,
-      "rss_mib": 23.16,
+      "pure_gbps": 0.552,
+      "rss_mib": 24.2,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "zig": {
-      "e2e_ms": 70.553,
+      "e2e_ms": 68.805,
       "e2e_runs": [
-        70.468,
-        71.163,
-        70.553,
-        69.372,
-        70.932
+        67.791,
+        68.756,
+        68.805,
+        152.654,
+        83.409
       ],
-      "pure_ms": 61.037,
+      "pure_ms": 58.298,
       "pure_runs": [
-        61.037,
-        61.223,
-        61.271,
-        60.417,
-        61.008
+        57.047,
+        58.237,
+        58.298,
+        131.886,
+        64.877
       ],
-      "pure_gbps": 0.123,
-      "rss_mib": 75.9,
+      "pure_gbps": 0.129,
+      "rss_mib": 75.91,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "cpp": {
-      "e2e_ms": 98.44,
+      "e2e_ms": 98.116,
       "e2e_runs": [
-        98.472,
-        98.44,
-        98.698,
-        96.318,
-        98.14
+        97.308,
+        98.116,
+        96.638,
+        245.047,
+        103.199
       ],
-      "pure_ms": 71.454,
+      "pure_ms": 66.87,
       "pure_runs": [
-        71.568,
-        71.575,
-        71.146,
-        70.047,
-        71.454
+        66.562,
+        66.87,
+        65.098,
+        169.415,
+        68.013
       ],
-      "pure_gbps": 0.105,
-      "rss_mib": 99.99,
+      "pure_gbps": 0.112,
+      "rss_mib": 99.96,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "odin": {
-      "e2e_ms": 267.91,
+      "e2e_ms": 258.433,
       "e2e_runs": [
-        268.453,
-        267.841,
-        267.173,
-        270.237,
-        267.91
+        261.433,
+        252.477,
+        250.884,
+        258.433,
+        538.497
       ],
-      "pure_ms": 257.875,
+      "pure_ms": 242.572,
       "pure_runs": [
-        258.81,
-        257.816,
-        257.271,
-        259.812,
-        257.875
+        244.329,
+        236.676,
+        234.731,
+        242.572,
+        503.697
       ],
-      "pure_gbps": 0.029,
-      "rss_mib": 238.5,
+      "pure_gbps": 0.031,
+      "rss_mib": 238.52,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "rust": {
-      "e2e_ms": 368.97,
+      "e2e_ms": 395.152,
       "e2e_runs": [
-        364.635,
-        371.568,
-        369.739,
-        368.97,
-        365.977
+        395.152,
+        385.991,
+        384.783,
+        405.806,
+        398.608
       ],
-      "pure_ms": 333.672,
+      "pure_ms": 347.913,
       "pure_runs": [
-        331.389,
-        338.269,
-        336.817,
-        333.191,
-        333.672
+        347.913,
+        339.149,
+        335.138,
+        359.056,
+        349.306
       ],
-      "pure_gbps": 0.023,
-      "rss_mib": 302.04,
+      "pure_gbps": 0.022,
+      "rss_mib": 301.96,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     }
   },
   "yaml": {
     "sidra": {
-      "e2e_ms": 7.643,
+      "e2e_ms": 10.166,
       "e2e_runs": [
-        7.63,
-        7.749,
-        7.748,
-        7.643,
-        7.592
+        10.437,
+        9.974,
+        10.151,
+        10.401,
+        10.166
       ],
-      "pure_ms": 6.695,
+      "pure_ms": 9.215,
       "pure_runs": [
-        6.646,
-        6.695,
-        6.914,
-        6.587,
-        6.817
+        9.407,
+        8.967,
+        9.149,
+        9.343,
+        9.215
       ],
-      "pure_gbps": 1.124,
+      "pure_gbps": 0.816,
       "rss_mib": 13.99,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "grace": {
-      "e2e_ms": 28.847,
+      "e2e_ms": 17.385,
       "e2e_runs": [
-        29.707,
-        29.699,
-        28.087,
-        28.847,
-        27.167
+        17.385,
+        17.576,
+        15.911,
+        17.949,
+        16.513
       ],
-      "pure_ms": 18.996,
+      "pure_ms": 13.602,
       "pure_runs": [
-        19.043,
-        19.247,
-        18.996,
-        18.48,
-        18.595
+        13.658,
+        13.602,
+        13.08,
+        14.265,
+        13.578
       ],
-      "pure_gbps": 0.396,
+      "pure_gbps": 0.553,
       "rss_mib": 23.93,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "cpp": {
-      "e2e_ms": 97.911,
+      "e2e_ms": 76.886,
       "e2e_runs": [
-        97.911,
-        98.846,
-        97.919,
-        95.57,
-        95.355
+        76.651,
+        76.473,
+        77.154,
+        76.886,
+        77.15
       ],
-      "pure_ms": 44.374,
+      "pure_ms": 32.059,
       "pure_runs": [
-        44.61,
-        45.44,
-        44.374,
-        43.955,
-        43.974
+        32.239,
+        32.546,
+        31.967,
+        32.059,
+        31.968
       ],
-      "pure_gbps": 0.17,
-      "rss_mib": 97.3,
+      "pure_gbps": 0.235,
+      "rss_mib": 97.38,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "zig": {
-      "e2e_ms": 206.759,
+      "e2e_ms": 192.538,
       "e2e_runs": [
-        207.599,
-        203.172,
-        206.759,
-        207.256,
-        201.438
+        197.325,
+        192.538,
+        189.259,
+        195.989,
+        192.302
       ],
-      "pure_ms": 171.663,
+      "pure_ms": 154.504,
       "pure_runs": [
-        172.128,
-        169.502,
-        171.738,
-        171.663,
-        168.815
+        154.928,
+        154.504,
+        152.499,
+        157.848,
+        153.819
       ],
-      "pure_gbps": 0.044,
+      "pure_gbps": 0.049,
       "rss_mib": 168.54,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "odin": {
-      "e2e_ms": 254.72,
+      "e2e_ms": 202.563,
       "e2e_runs": [
-        254.72,
-        252.872,
-        254.653,
-        255.815,
-        256.686
+        202.896,
+        206.254,
+        202.563,
+        202.295,
+        195.509
       ],
-      "pure_ms": 200.805,
+      "pure_ms": 160.515,
       "pure_runs": [
-        200.805,
-        200.368,
-        200.605,
-        202.186,
-        201.027
+        161.081,
+        163.594,
+        160.515,
+        159.789,
+        155.576
       ],
-      "pure_gbps": 0.037,
-      "rss_mib": 162.96,
+      "pure_gbps": 0.047,
+      "rss_mib": 162.93,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     },
     "rust": {
-      "e2e_ms": 288.171,
+      "e2e_ms": 279.436,
       "e2e_runs": [
-        285.086,
-        288.171,
-        290.188,
-        289.605,
-        287.145
+        291.762,
+        286.834,
+        278.727,
+        279.436,
+        278.488
       ],
-      "pure_ms": 224.546,
+      "pure_ms": 207.929,
       "pure_runs": [
-        223.908,
-        224.546,
-        225.121,
-        226.053,
-        223.67
+        214.219,
+        209.208,
+        207.435,
+        207.339,
+        207.929
       ],
-      "pure_gbps": 0.033,
-      "rss_mib": 123.79,
+      "pure_gbps": 0.036,
+      "rss_mib": 123.8,
       "stdout": "ok count=50000 title=service-registry ver=2026 s0=service-00000:8000:1:prod s24999=service-24999:8999:8:v2 s49999=service-49999:8999:0:ap-east:v2"
     }
   }

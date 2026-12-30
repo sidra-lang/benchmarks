@@ -439,17 +439,21 @@ def build_html(data: dict) -> str:
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    gap: 12px;
     font-family: "SF Mono", "JetBrains Mono", "Menlo", "DejaVu Sans Mono", monospace;
-    font-size: 10.5px;
+    font-size: 10px;
   }}
   .foot-left {{
     color: #777269;
     letter-spacing: -0.01em;
+    white-space: nowrap;
   }}
   .foot-right {{
     color: #111111;
     font-weight: 800;
     letter-spacing: -0.01em;
+    white-space: nowrap;
+    flex-shrink: 0;
   }}
 </style>
 </head>
@@ -498,7 +502,7 @@ def build_html(data: dict) -> str:
   </div>
 
   <div class="footer">
-    <span class="foot-left">Isolated C wait4() · {runs}-run median · Official toml.sdr + yaml.sdr v0.3.0 · Z3 verified</span>
+    <span class="foot-left">Isolated C wait4() · {runs}-run median · Official toml/yaml.sdr v0.3.0 · Z3 verified</span>
     <span class="foot-right">github.com/sidra-lang/benchmarks</span>
   </div>
 </div>
