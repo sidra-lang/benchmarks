@@ -69,7 +69,7 @@ jobs:
           GRACE_SHA="$(gh api "repos/egoist/grace/commits/${GRACE_TAG}" --jq .sha)"
 
           if [ "$REQ_ICHOR" = "latest" ]; then
-            ICHOR_TAG="$(gh api repos/yetone/ichor/releases/latest --jq .tag_name)"
+            ICHOR_TAG="$(gh api repos/yetone/ichor/releases --jq '[.[] | select(.draft == false and (.assets | any(.name | test("^ichor-[0-9].*-linux-x64$"))))] | .[0].tag_name')"
           else
             ICHOR_TAG="$REQ_ICHOR"
           fi
