@@ -1,0 +1,720 @@
+{
+  "meta": {
+    "sidra_version": "sidra 0.10.0",
+    "sidra_ref": "v0.10.0",
+    "sidra_sha": "a62beb1db6db1ded2af798d0b414541ef24a6139",
+    "grace_version": "grace 0.4.0 (self-hosted, x86-64, arm64, wasm32, dbm-verifier, algebraic-effects)",
+    "grace_ref": "v0.4.0",
+    "grace_sha": "1f6686f9078b6b7869c51b072e70e3e8dde4d156",
+    "ichor_version": "ichor 0.10.2 (100% pure-ichor self-hosted, 0% LLVM, 0% Clang, 0% Go, 0% C, octagon-dbm, arm64, x86-64, windows-x64, wasm32)",
+    "ichor_ref": "v0.11.0",
+    "ichor_sha": "b9a652d213ed6c574fc8e73930a0bf7c8a5803f3",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "os": "Linux 7.0.0-1020-azure (x86_64)",
+    "runner": "GitHub Actions ubuntu-24.04",
+    "runs_stdlib": 7,
+    "runs_codegen": 5,
+    "warmup": 1,
+    "json_payload_bytes": 7827791,
+    "compliance": {
+      "JSONTestSuite (json.sdr v0.3.0)": "y_ 95/95 (100.0%), n_ 188/188 (100.0%), total 283/283 (100.0%)",
+      "RFC 4648 (crypto.sdr v0.3.0)": "Z3 verified + RFC 4648 spec suite 100% PASS",
+      "RFC 3720 CRC-32C (compress.sdr v0.3.0)": "Z3 verified + RFC 3720 CRC-32C spec suite 100% PASS"
+    },
+    "github_run_url": "https://github.com/sidra-lang/benchmarks/actions/runs/52873233708"
+  },
+  "stdlib": [
+    {
+      "id": "sha256",
+      "name": "SHA-256",
+      "workload": "64 MiB digest",
+      "sidra_impl": "std.sha256",
+      "checksum": "c46af5afefd58e2679edfeb6c3823706b8796e6494d8c9c76d3d8dfdde43fc11",
+      "sidra_vs_grace": 0.64,
+      "sidra_vs_ichor": 0.64,
+      "grace_vs_ichor": 1.0,
+      "sidra": {
+        "median_ms": 74.421,
+        "min_ms": 68.284,
+        "max_ms": 75.237,
+        "rss_bytes": 68874240,
+        "rss_mib": 65.68,
+        "binary_bytes": 53144,
+        "output": "c46af5afefd58e2679edfeb6c3823706b8796e6494d8c9c76d3d8dfdde43fc11"
+      },
+      "grace": {
+        "median_ms": 47.654,
+        "min_ms": 45.996,
+        "max_ms": 48.286,
+        "rss_bytes": 67125248,
+        "rss_mib": 64.02,
+        "binary_bytes": 24584,
+        "output": "c46af5afefd58e2679edfeb6c3823706b8796e6494d8c9c76d3d8dfdde43fc11"
+      },
+      "ichor": {
+        "median_ms": 47.626,
+        "min_ms": 46.973,
+        "max_ms": 48.89,
+        "rss_bytes": 67055616,
+        "rss_mib": 63.95,
+        "binary_bytes": 8248,
+        "output": "c46af5afefd58e2679edfeb6c3823706b8796e6494d8c9c76d3d8dfdde43fc11"
+      }
+    },
+    {
+      "id": "base64",
+      "name": "Base64",
+      "workload": "32 MiB enc+dec",
+      "sidra_impl": "crypto.sdr v0.3.0",
+      "checksum": "33595392",
+      "sidra_vs_grace": 0.24,
+      "sidra_vs_ichor": 0.18,
+      "grace_vs_ichor": 0.74,
+      "sidra": {
+        "median_ms": 73.166,
+        "min_ms": 63.256,
+        "max_ms": 76.373,
+        "rss_bytes": 113610752,
+        "rss_mib": 108.35,
+        "binary_bytes": 61112,
+        "output": "33595392"
+      },
+      "grace": {
+        "median_ms": 17.599,
+        "min_ms": 10.158,
+        "max_ms": 19.075,
+        "rss_bytes": 78397440,
+        "rss_mib": 74.77,
+        "binary_bytes": 24584,
+        "output": "33595392"
+      },
+      "ichor": {
+        "median_ms": 13.043,
+        "min_ms": 10.036,
+        "max_ms": 19.055,
+        "rss_bytes": 78290944,
+        "rss_mib": 74.66,
+        "binary_bytes": 12336,
+        "output": "33595392"
+      }
+    },
+    {
+      "id": "json",
+      "name": "JSON",
+      "workload": "100k objs \u00b7 7.8 MB",
+      "sidra_impl": "json.sdr v0.3.0",
+      "checksum": "100000",
+      "sidra_vs_grace": 0.63,
+      "sidra_vs_ichor": 1.08,
+      "grace_vs_ichor": 1.71,
+      "sidra": {
+        "median_ms": 10.911,
+        "min_ms": 10.686,
+        "max_ms": 11.526,
+        "rss_bytes": 20041728,
+        "rss_mib": 19.11,
+        "binary_bytes": 70112,
+        "output": "100000"
+      },
+      "grace": {
+        "median_ms": 6.901,
+        "min_ms": 6.821,
+        "max_ms": 7.272,
+        "rss_bytes": 7749632,
+        "rss_mib": 7.39,
+        "binary_bytes": 57352,
+        "output": "100000"
+      },
+      "ichor": {
+        "median_ms": 11.773,
+        "min_ms": 11.381,
+        "max_ms": 12.255,
+        "rss_bytes": 8650752,
+        "rss_mib": 8.25,
+        "binary_bytes": 20488,
+        "output": "100000"
+      }
+    },
+    {
+      "id": "crc32c",
+      "name": "CRC-32C",
+      "workload": "100 MB Castagnoli",
+      "sidra_impl": "compress.sdr v0.3.0",
+      "checksum": "2380675165",
+      "sidra_vs_grace": 0.21,
+      "sidra_vs_ichor": 0.23,
+      "grace_vs_ichor": 1.11,
+      "sidra": {
+        "median_ms": 85.171,
+        "min_ms": 81.19,
+        "max_ms": 86.244,
+        "rss_bytes": 101855232,
+        "rss_mib": 97.14,
+        "binary_bytes": 62360,
+        "output": "2380675165"
+      },
+      "grace": {
+        "median_ms": 17.496,
+        "min_ms": 14.253,
+        "max_ms": 18.935,
+        "rss_bytes": 100024320,
+        "rss_mib": 95.39,
+        "binary_bytes": 16392,
+        "output": "2380675165"
+      },
+      "ichor": {
+        "median_ms": 19.446,
+        "min_ms": 18.069,
+        "max_ms": 22.516,
+        "rss_bytes": 99995648,
+        "rss_mib": 95.36,
+        "binary_bytes": 8240,
+        "output": "2380675165"
+      }
+    },
+    {
+      "id": "sort",
+      "name": "Sort",
+      "workload": "2M i64 ascending",
+      "sidra_impl": "pure Sidra radix",
+      "checksum": "529663518",
+      "sidra_vs_grace": 0.43,
+      "sidra_vs_ichor": 0.48,
+      "grace_vs_ichor": 1.12,
+      "sidra": {
+        "median_ms": 53.133,
+        "min_ms": 50.043,
+        "max_ms": 62.427,
+        "rss_bytes": 33841152,
+        "rss_mib": 32.27,
+        "binary_bytes": 47816,
+        "output": "529663518"
+      },
+      "grace": {
+        "median_ms": 23.007,
+        "min_ms": 22.38,
+        "max_ms": 24.651,
+        "rss_bytes": 16138240,
+        "rss_mib": 15.39,
+        "binary_bytes": 36872,
+        "output": "529663518"
+      },
+      "ichor": {
+        "median_ms": 25.664,
+        "min_ms": 24.092,
+        "max_ms": 28.52,
+        "rss_bytes": 16121856,
+        "rss_mib": 15.38,
+        "binary_bytes": 16424,
+        "output": "529663518"
+      }
+    },
+    {
+      "id": "mapint",
+      "name": "HashMap",
+      "workload": "2.5M ops",
+      "sidra_impl": "std.map",
+      "checksum": "1500006000000",
+      "sidra_vs_grace": 0.31,
+      "sidra_vs_ichor": 0.34,
+      "grace_vs_ichor": 1.1,
+      "sidra": {
+        "median_ms": 82.561,
+        "min_ms": 64.789,
+        "max_ms": 90.706,
+        "rss_bytes": 37380096,
+        "rss_mib": 35.65,
+        "binary_bytes": 47720,
+        "output": "1500006000000"
+      },
+      "grace": {
+        "median_ms": 25.607,
+        "min_ms": 21.224,
+        "max_ms": 26.007,
+        "rss_bytes": 19431424,
+        "rss_mib": 18.53,
+        "binary_bytes": 24584,
+        "output": "1500006000000"
+      },
+      "ichor": {
+        "median_ms": 28.084,
+        "min_ms": 25.225,
+        "max_ms": 34.367,
+        "rss_bytes": 19394560,
+        "rss_mib": 18.5,
+        "binary_bytes": 8200,
+        "output": "1500006000000"
+      }
+    },
+    {
+      "id": "heap",
+      "name": "BinaryHeap",
+      "workload": "2M push+pop",
+      "sidra_impl": "pure Sidra 4-ary",
+      "checksum": "1701327552",
+      "sidra_vs_grace": 0.32,
+      "sidra_vs_ichor": 0.72,
+      "grace_vs_ichor": 2.26,
+      "sidra": {
+        "median_ms": 83.88,
+        "min_ms": 82.639,
+        "max_ms": 87.986,
+        "rss_bytes": 9744384,
+        "rss_mib": 9.29,
+        "binary_bytes": 47552,
+        "output": "1701327552"
+      },
+      "grace": {
+        "median_ms": 26.582,
+        "min_ms": 26.084,
+        "max_ms": 28.265,
+        "rss_bytes": 8048640,
+        "rss_mib": 7.68,
+        "binary_bytes": 24584,
+        "output": "1701327552"
+      },
+      "ichor": {
+        "median_ms": 60.028,
+        "min_ms": 58.941,
+        "max_ms": 62.36,
+        "rss_bytes": 7995392,
+        "rss_mib": 7.62,
+        "binary_bytes": 2694,
+        "output": "1701327552"
+      }
+    },
+    {
+      "id": "churn",
+      "name": "Vec Churn",
+      "workload": "4 GB (500\u00d78 MB)",
+      "sidra_impl": "MutArray + std.simd",
+      "checksum": "248999187750",
+      "sidra_vs_grace": 0.2,
+      "sidra_vs_ichor": 0.2,
+      "grace_vs_ichor": 1.0,
+      "sidra": {
+        "median_ms": 1392.301,
+        "min_ms": 1383.371,
+        "max_ms": 1402.618,
+        "rss_bytes": 9756672,
+        "rss_mib": 9.3,
+        "binary_bytes": 43192,
+        "output": "248999187750"
+      },
+      "grace": {
+        "median_ms": 276.753,
+        "min_ms": 274.618,
+        "max_ms": 278.262,
+        "rss_bytes": 8011776,
+        "rss_mib": 7.64,
+        "binary_bytes": 20488,
+        "output": "248999187750"
+      },
+      "ichor": {
+        "median_ms": 277.157,
+        "min_ms": 274.64,
+        "max_ms": 278.518,
+        "rss_bytes": 7970816,
+        "rss_mib": 7.6,
+        "binary_bytes": 8232,
+        "output": "248999187750"
+      }
+    }
+  ],
+  "codegen": [
+    {
+      "id": "mandelbrot",
+      "name": "Mandelbrot",
+      "workload": "2000\u00b2 \u00b7 200 iters",
+      "sidra_impl": "std.simd 2\u00d7F64x4",
+      "checksum": "329048732",
+      "has_no_alg_opt": false,
+      "sidra_vs_grace": 0.68,
+      "sidra_vs_ichor": 1.02,
+      "sidra_vs_ichor_strict": 1.02,
+      "grace_vs_ichor": 1.49,
+      "sidra": {
+        "median_ms": 149.604,
+        "min_ms": 147.999,
+        "max_ms": 150.907,
+        "rss_bytes": 2007040,
+        "rss_mib": 1.91,
+        "binary_bytes": 43152,
+        "output": "329048732"
+      },
+      "grace": {
+        "median_ms": 102.428,
+        "min_ms": 101.318,
+        "max_ms": 105.895,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 2516,
+        "output": "329048732"
+      },
+      "ichor": {
+        "median_ms": 152.537,
+        "min_ms": 151.067,
+        "max_ms": 152.864,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 4104,
+        "output": "329048732"
+      }
+    },
+    {
+      "id": "spectral_norm",
+      "name": "Spectral Norm",
+      "workload": "N=2000 \u00b7 10 iters",
+      "sidra_impl": "std.simd F64x4",
+      "checksum": "1274224152",
+      "has_no_alg_opt": false,
+      "sidra_vs_grace": 0.99,
+      "sidra_vs_ichor": 1.0,
+      "sidra_vs_ichor_strict": 1.0,
+      "grace_vs_ichor": 1.01,
+      "sidra": {
+        "median_ms": 91.973,
+        "min_ms": 91.408,
+        "max_ms": 94.485,
+        "rss_bytes": 1957888,
+        "rss_mib": 1.87,
+        "binary_bytes": 43272,
+        "output": "1274224152"
+      },
+      "grace": {
+        "median_ms": 91.001,
+        "min_ms": 90.95,
+        "max_ms": 92.418,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 20488,
+        "output": "1274224152"
+      },
+      "ichor": {
+        "median_ms": 92.25,
+        "min_ms": 91.31,
+        "max_ms": 93.094,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 12328,
+        "output": "1274224152"
+      }
+    },
+    {
+      "id": "nbody",
+      "name": "N-Body",
+      "workload": "5M steps f64",
+      "sidra_impl": "pure TCO f64",
+      "checksum": "-338158298 (1e9) / Ichor -33815829 (1e8)",
+      "has_no_alg_opt": false,
+      "sidra_vs_grace": 0.95,
+      "sidra_vs_ichor": 0.87,
+      "sidra_vs_ichor_strict": 0.87,
+      "grace_vs_ichor": 0.92,
+      "sidra": {
+        "median_ms": 254.98,
+        "min_ms": 253.956,
+        "max_ms": 259.388,
+        "rss_bytes": 1888256,
+        "rss_mib": 1.8,
+        "binary_bytes": 47456,
+        "output": "-338158298"
+      },
+      "grace": {
+        "median_ms": 241.195,
+        "min_ms": 239.037,
+        "max_ms": 241.688,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 20488,
+        "output": "-338158298"
+      },
+      "ichor": {
+        "median_ms": 222.326,
+        "min_ms": 219.81,
+        "max_ms": 224.671,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 16424,
+        "output": "-33815829"
+      }
+    },
+    {
+      "id": "sum_proved",
+      "name": "Sum Proved",
+      "workload": "100M i64 \u00b7 Z3",
+      "sidra_impl": "Z3 + std.simd",
+      "checksum": "12750000000",
+      "has_no_alg_opt": false,
+      "sidra_vs_grace": 0.49,
+      "sidra_vs_ichor": 0.49,
+      "sidra_vs_ichor_strict": 0.49,
+      "grace_vs_ichor": 0.99,
+      "sidra": {
+        "median_ms": 344.074,
+        "min_ms": 340.05,
+        "max_ms": 347.121,
+        "rss_bytes": 801628160,
+        "rss_mib": 764.49,
+        "binary_bytes": 43192,
+        "output": "12750000000"
+      },
+      "grace": {
+        "median_ms": 169.566,
+        "min_ms": 167.656,
+        "max_ms": 173.776,
+        "rss_bytes": 799948800,
+        "rss_mib": 762.89,
+        "binary_bytes": 16392,
+        "output": "12750000000"
+      },
+      "ichor": {
+        "median_ms": 167.226,
+        "min_ms": 166.104,
+        "max_ms": 169.856,
+        "rss_bytes": 799948800,
+        "rss_mib": 762.89,
+        "binary_bytes": 4136,
+        "output": "12750000000"
+      }
+    },
+    {
+      "id": "collatz",
+      "name": "Collatz",
+      "workload": "1..=1M steps",
+      "sidra_impl": "pure TCO scalar",
+      "checksum": "131434424",
+      "has_no_alg_opt": false,
+      "sidra_vs_grace": 0.53,
+      "sidra_vs_ichor": 1.08,
+      "sidra_vs_ichor_strict": 1.08,
+      "grace_vs_ichor": 2.05,
+      "sidra": {
+        "median_ms": 143.819,
+        "min_ms": 142.594,
+        "max_ms": 145.337,
+        "rss_bytes": 1880064,
+        "rss_mib": 1.79,
+        "binary_bytes": 43152,
+        "output": "131434424"
+      },
+      "grace": {
+        "median_ms": 75.838,
+        "min_ms": 75.276,
+        "max_ms": 76.991,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 1476,
+        "output": "131434424"
+      },
+      "ichor": {
+        "median_ms": 155.555,
+        "min_ms": 154.333,
+        "max_ms": 157.935,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 710,
+        "output": "131434424"
+      }
+    },
+    {
+      "id": "quicksort_2m",
+      "name": "Quicksort",
+      "workload": "2M i64 Hoare",
+      "sidra_impl": "pure TCO in-place",
+      "checksum": "529663518",
+      "has_no_alg_opt": false,
+      "sidra_vs_grace": 0.6,
+      "sidra_vs_ichor": 0.88,
+      "sidra_vs_ichor_strict": 0.88,
+      "grace_vs_ichor": 1.47,
+      "sidra": {
+        "median_ms": 198.795,
+        "min_ms": 196.238,
+        "max_ms": 202.314,
+        "rss_bytes": 17690624,
+        "rss_mib": 16.87,
+        "binary_bytes": 47592,
+        "output": "529663518"
+      },
+      "grace": {
+        "median_ms": 119.261,
+        "min_ms": 117.495,
+        "max_ms": 119.536,
+        "rss_bytes": 16007168,
+        "rss_mib": 15.27,
+        "binary_bytes": 20488,
+        "output": "529663518"
+      },
+      "ichor": {
+        "median_ms": 175.822,
+        "min_ms": 173.792,
+        "max_ms": 176.862,
+        "rss_bytes": 15925248,
+        "rss_mib": 15.19,
+        "binary_bytes": 8224,
+        "output": "529663518"
+      }
+    },
+    {
+      "id": "sieve_50m",
+      "name": "Sieve 50M",
+      "workload": "50M byte sieve",
+      "sidra_impl": "std.bytes + std.simd",
+      "checksum": "72619546875435",
+      "has_no_alg_opt": false,
+      "sidra_vs_grace": 0.35,
+      "sidra_vs_ichor": 0.75,
+      "sidra_vs_ichor_strict": 0.75,
+      "grace_vs_ichor": 2.11,
+      "sidra": {
+        "median_ms": 230.375,
+        "min_ms": 224.825,
+        "max_ms": 232.757,
+        "rss_bytes": 51703808,
+        "rss_mib": 49.31,
+        "binary_bytes": 47792,
+        "output": "72619546875435"
+      },
+      "grace": {
+        "median_ms": 81.521,
+        "min_ms": 78.5,
+        "max_ms": 82.484,
+        "rss_bytes": 49954816,
+        "rss_mib": 47.64,
+        "binary_bytes": 16392,
+        "output": "72619546875435"
+      },
+      "ichor": {
+        "median_ms": 171.801,
+        "min_ms": 166.86,
+        "max_ms": 172.685,
+        "rss_bytes": 49995776,
+        "rss_mib": 47.68,
+        "binary_bytes": 4136,
+        "output": "72619546875435"
+      }
+    },
+    {
+      "id": "vec_sum",
+      "name": "Vec Sum",
+      "workload": "500\u00d71M reads",
+      "sidra_impl": "all 500 passes",
+      "checksum": "248998078500",
+      "has_no_alg_opt": true,
+      "sidra_vs_grace": 0.02,
+      "sidra_vs_ichor": 0.01,
+      "sidra_vs_ichor_strict": 0.97,
+      "grace_vs_ichor": 0.87,
+      "sidra": {
+        "median_ms": 129.766,
+        "min_ms": 128.567,
+        "max_ms": 158.957,
+        "rss_bytes": 9736192,
+        "rss_mib": 9.29,
+        "binary_bytes": 43192,
+        "output": "248998078500"
+      },
+      "grace": {
+        "median_ms": 1.978,
+        "min_ms": 1.453,
+        "max_ms": 2.072,
+        "rss_bytes": 8011776,
+        "rss_mib": 7.64,
+        "binary_bytes": 16392,
+        "output": "248998078500"
+      },
+      "ichor": {
+        "median_ms": 1.726,
+        "min_ms": 1.415,
+        "max_ms": 2.812,
+        "rss_bytes": 7974912,
+        "rss_mib": 7.61,
+        "binary_bytes": 8232,
+        "output": "248998078500"
+      },
+      "ichor_no_alg_opt": {
+        "median_ms": 126.232,
+        "min_ms": 125.64,
+        "max_ms": 127.946,
+        "rss_bytes": 7925760,
+        "rss_mib": 7.56,
+        "binary_bytes": 8232,
+        "output": "248998078500"
+      }
+    },
+    {
+      "id": "tail_lcg",
+      "name": "Tail LCG",
+      "workload": "50M tail calls",
+      "sidra_impl": "all 50M TCO steps",
+      "checksum": "1042931114",
+      "has_no_alg_opt": true,
+      "sidra_vs_grace": 0.01,
+      "sidra_vs_ichor": 0.01,
+      "sidra_vs_ichor_strict": 4.82,
+      "grace_vs_ichor": 1.16,
+      "sidra": {
+        "median_ms": 14.84,
+        "min_ms": 14.637,
+        "max_ms": 14.936,
+        "rss_bytes": 2011136,
+        "rss_mib": 1.92,
+        "binary_bytes": 43152,
+        "output": "1042931114"
+      },
+      "grace": {
+        "median_ms": 0.151,
+        "min_ms": 0.149,
+        "max_ms": 0.174,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 1364,
+        "output": "1042931114"
+      },
+      "ichor": {
+        "median_ms": 0.175,
+        "min_ms": 0.145,
+        "max_ms": 0.18,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 950,
+        "output": "1042931114"
+      },
+      "ichor_no_alg_opt": {
+        "median_ms": 71.526,
+        "min_ms": 70.754,
+        "max_ms": 72.039,
+        "rss_bytes": 1150976,
+        "rss_mib": 1.1,
+        "binary_bytes": 678,
+        "output": "1042931114"
+      }
+    }
+  ],
+  "summary": {
+    "stdlib_sidra_vs_grace": 0.34,
+    "stdlib_sidra_vs_ichor": 0.4,
+    "stdlib_grace_vs_ichor": 1.18,
+    "stdlib_sidra_beats_grace": 0,
+    "stdlib_sidra_beats_ichor": 1,
+    "codegen_sidra_vs_grace": 0.26,
+    "codegen_sidra_vs_grace_noalg": 0.62,
+    "codegen_sidra_vs_ichor": 0.33,
+    "codegen_sidra_vs_ichor_strict": 1.04,
+    "codegen_grace_vs_ichor": 1.27,
+    "codegen_sidra_beats_grace": 0,
+    "codegen_sidra_beats_grace_noalg": 0,
+    "codegen_sidra_beats_ichor": 3,
+    "codegen_sidra_beats_ichor_strict": 4,
+    "overall_sidra_vs_grace": 0.29,
+    "overall_sidra_vs_grace_noalg": 0.45,
+    "overall_sidra_vs_ichor": 0.36,
+    "overall_sidra_vs_ichor_strict": 0.66,
+    "overall_grace_vs_ichor": 1.23,
+    "overall_sidra_beats_grace": 0,
+    "overall_sidra_beats_grace_noalg": 0,
+    "overall_sidra_beats_ichor": 4,
+    "overall_sidra_beats_ichor_strict": 5
+  }
+}
