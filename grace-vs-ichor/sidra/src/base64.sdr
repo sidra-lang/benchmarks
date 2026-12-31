@@ -1,0 +1,35 @@
+// Pure Sidra Base64 encode+decode benchmark (32 MiB) using official `sidra-lang/crypto.sdr` v0.3.0
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.bytes.{Bytes, bytesZeroed, bytesLen, bytesGet, bytesSet}
+use std.result.{Ok, Err}
+use std.str.intToStr
+use sys.proc.exit
+use crypto.{base64EncodeRaw, base64DecodeRaw}
+
+def fillSparse(b: Bytes, i: Int, n: Int): Void =
+  if (i >= n) ()
+  else {
+    bytesSet(b, i, (i * 13 + 5) & 255);
+    fillSparse(b, i + 4096, n)
+  }
+
+def sumSparse(b: Bytes, i: Int, n: Int, acc: Int): Int =
+  if (i >= n) acc
+  else sumSparse(b, i + 4096, n, acc + bytesGet(b, i))
+
+def encodeInput(n: Int): Bytes = {
+  let b = bytesZeroed(n);
+  fillSparse(b, 0, n);
+  base64EncodeRaw(b)
+}
+
+def main(): Void = {
+  let encoded = encodeInput(33554432);
+  match base64DecodeRaw(encoded) {
+    Err(_) -> exit(2),
+    Ok(dec) -> {
+      let dLen = bytesLen(dec);
+      printLn(intToStr(sumSparse(dec, 0, dLen, dLen)))
+    },
+  }
+}

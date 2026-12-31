@@ -1,0 +1,123 @@
+// Pure Sidra Mandelbrot Set (2000x2000, 200 iters, f64) using portable `std.simd` 8-wide (2x F64x4)
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.simd.{L4, F64x4, I64x4, Mask, splat, iota, (<=~), any, all, select, maskCast, reduceAdd}
+use std.str.intToStr
+
+def iterVec8Masked(
+  cr0: F64x4, cr1: F64x4, ci: F64x4,
+  zr0: F64x4, zi0: F64x4,
+  zr1: F64x4, zi1: F64x4,
+  act0: Mask L4 Float, act1: Mask L4 Float,
+  fourV: F64x4, oneI: I64x4, zeroI: I64x4,
+  it: Int, maxIter: Int,
+  cnt0: I64x4, cnt1: I64x4, baseAcc: Int
+): Int =
+  if (it >= maxIter) baseAcc + reduceAdd(cnt0 + cnt1)
+  else {
+    let zr02 = zr0 * zr0;
+    let zi02 = zi0 * zi0;
+    let zr12 = zr1 * zr1;
+    let zi12 = zi1 * zi1;
+    let st0 = act0 & (zr02 + zi02 <=~ fourV);
+    let st1 = act1 & (zr12 + zi12 <=~ fourV);
+    if (!any(st0 | st1)) baseAcc + reduceAdd(cnt0 + cnt1)
+    else {
+      let t0 = zr0 * zi0;
+      let t1 = zr1 * zi1;
+      let nzi0 = (t0 + t0) + ci;
+      let nzr0 = (zr02 - zi02) + cr0;
+      let nzi1 = (t1 + t1) + ci;
+      let nzr1 = (zr12 - zi12) + cr1;
+      let inc0: I64x4 = select(maskCast(st0), oneI, zeroI);
+      let inc1: I64x4 = select(maskCast(st1), oneI, zeroI);
+      iterVec8Masked(
+        cr0, cr1, ci, nzr0, nzi0, nzr1, nzi1,
+        st0, st1, fourV, oneI, zeroI,
+        it + 1, maxIter, cnt0 + inc0, cnt1 + inc1, baseAcc
+      )
+    }
+  }
+
+def iterVec8Fast(
+  cr0: F64x4, cr1: F64x4, ci: F64x4,
+  zr0: F64x4, zi0: F64x4,
+  zr1: F64x4, zi1: F64x4,
+  fourV: F64x4, oneI: I64x4, zeroI: I64x4,
+  it: Int, maxIter: Int
+): Int =
+  if (it >= maxIter) maxIter * 8
+  else {
+    let zr02 = zr0 * zr0;
+    let zi02 = zi0 * zi0;
+    let zr12 = zr1 * zr1;
+    let zi12 = zi1 * zi1;
+    let st0 = zr02 + zi02 <=~ fourV;
+    let st1 = zr12 + zi12 <=~ fourV;
+    if (all(st0 & st1)) {
+      let t0 = zr0 * zi0;
+      let t1 = zr1 * zi1;
+      let nzi0 = (t0 + t0) + ci;
+      let nzr0 = (zr02 - zi02) + cr0;
+      let nzi1 = (t1 + t1) + ci;
+      let nzr1 = (zr12 - zi12) + cr1;
+      iterVec8Fast(cr0, cr1, ci, nzr0, nzi0, nzr1, nzi1, fourV, oneI, zeroI, it + 1, maxIter)
+    } else if (!any(st0 | st1)) {
+      it * 8
+    } else {
+      let t0 = zr0 * zi0;
+      let t1 = zr1 * zi1;
+      let nzi0 = (t0 + t0) + ci;
+      let nzr0 = (zr02 - zi02) + cr0;
+      let nzi1 = (t1 + t1) + ci;
+      let nzr1 = (zr12 - zi12) + cr1;
+      let inc0: I64x4 = select(maskCast(st0), oneI, zeroI);
+      let inc1: I64x4 = select(maskCast(st1), oneI, zeroI);
+      iterVec8Masked(
+        cr0, cr1, ci, nzr0, nzi0, nzr1, nzi1,
+        st0, st1, fourV, oneI, zeroI,
+        it + 1, maxIter, inc0, inc1, it * 8
+      )
+    }
+  }
+
+def rowLoop(
+  size: Int, maxIter: Int,
+  invVec: F64x4, iotaF: F64x4,
+  zeroV: F64x4, fourV: F64x4,
+  oneI: I64x4, zeroI: I64x4,
+  x: Int, ci: F64x4, acc: Int
+): Int =
+  if (x >= size) acc
+  else {
+    let cr0: F64x4 = (splat(intToFloat(x)) + iotaF) * invVec - splat(1.5);
+    let cr1: F64x4 = (splat(intToFloat(x + 4)) + iotaF) * invVec - splat(1.5);
+    let c = iterVec8Fast(cr0, cr1, ci, zeroV, zeroV, zeroV, zeroV, fourV, oneI, zeroI, 0, maxIter);
+    rowLoop(size, maxIter, invVec, iotaF, zeroV, fourV, oneI, zeroI, x + 8, ci, acc + c)
+  }
+
+def colLoop(
+  y: Int, size: Int, maxIter: Int,
+  inv: Float, invVec: F64x4, iotaF: F64x4,
+  zeroV: F64x4, fourV: F64x4,
+  oneI: I64x4, zeroI: I64x4,
+  acc: Int
+): Int =
+  if (y >= size) acc
+  else {
+    let ci: F64x4 = splat(intToFloat(y) * inv - 1.0);
+    let rowSum = rowLoop(size, maxIter, invVec, iotaF, zeroV, fourV, oneI, zeroI, 0, ci, 0);
+    colLoop(y + 1, size, maxIter, inv, invVec, iotaF, zeroV, fourV, oneI, zeroI, acc + rowSum)
+  }
+
+def main(): Void = {
+  let size = 2000;
+  let maxIter = 200;
+  let inv = 2.0 / intToFloat(size);
+  let invVec: F64x4 = splat(inv);
+  let iotaF: F64x4 = iota();
+  let zeroV: F64x4 = splat(0.0);
+  let fourV: F64x4 = splat(4.0);
+  let oneI: I64x4 = splat(1);
+  let zeroI: I64x4 = splat(0);
+  printLn(intToStr(colLoop(0, size, maxIter, inv, invVec, iotaF, zeroV, fourV, oneI, zeroI, 0)))
+}

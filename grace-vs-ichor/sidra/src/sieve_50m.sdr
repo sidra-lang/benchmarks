@@ -1,0 +1,55 @@
+// Pure Sidra Sieve of Eratosthenes (50,000,000 bytes) with `std.simd` U8x16 prime-sum scan
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.bytes.{Bytes, bytesZeroed, bytesGet, bytesSet}
+use std.simd.{U8x16, simdLoadBytes, (==~), bitmask}
+use std.bits.trailingZeros
+use std.str.intToStr
+
+def markMultiples(isComp: Bytes, j: Int, p: Int, n: Int): Void =
+  if (j >= n) ()
+  else {
+    bytesSet(isComp, j, 1);
+    markMultiples(isComp, j + p, p, n)
+  }
+
+def sieveLoop(isComp: Bytes, p: Int, n: Int): Void =
+  if (p * p >= n) ()
+  else {
+    if (bytesGet(isComp, p) == 0) {
+      markMultiples(isComp, p * p, p, n)
+    } else ();
+    sieveLoop(isComp, p + 1, n)
+  }
+
+def sumMaskBits(base: Int, m: Int, count: Int, sum: Int): (Int, Int) =
+  if (m == 0) (count, sum)
+  else {
+    let bit = trailingZeros(m);
+    sumMaskBits(base, m & (m - 1), count + 1, sum + base + bit)
+  }
+
+def countAndSumTail(isComp: Bytes, i: Int, n: Int, count: Int, sum: Int): Int =
+  if (i >= n) count ^ sum
+  else if (bytesGet(isComp, i) == 0) countAndSumTail(isComp, i + 1, n, count + 1, sum + i)
+  else countAndSumTail(isComp, i + 1, n, count, sum)
+
+def countAndSumSimd(isComp: Bytes, i: Int, limit: Int, n: Int, count: Int, sum: Int): Int =
+  if (i > limit) countAndSumTail(isComp, i, n, count, sum)
+  else {
+    let v: U8x16 = simdLoadBytes(isComp, i);
+    let m = bitmask(v ==~ 0);
+    if (m == 0) countAndSumSimd(isComp, i + 16, limit, n, count, sum)
+    else {
+      let (c2, s2) = sumMaskBits(i, m, count, sum);
+      countAndSumSimd(isComp, i + 16, limit, n, c2, s2)
+    }
+  }
+
+def main(): Void = {
+  let n = 50000000;
+  let isComp = bytesZeroed(n);
+  bytesSet(isComp, 0, 1);
+  bytesSet(isComp, 1, 1);
+  sieveLoop(isComp, 2, n);
+  printLn(intToStr(countAndSumSimd(isComp, 0, n - 16, n, 0, 0)))
+}

@@ -1,0 +1,15 @@
+// Pure Sidra RFC 8259 JSON parse benchmark (100k objs, 7.83 MB) using official `sidra-lang/json.sdr` v0.3.0
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.result.{Ok, Err}
+use std.str.intToStr
+use sys.fs.mmapBytes
+use sys.proc.exit
+use json.{parseDocResult, docLen}
+
+def main(): Void = match mmapBytes("/tmp/grace_std_bench/payload.json") {
+  Err(_) -> exit(1),
+  Ok(raw) -> match parseDocResult(raw) {
+    Err(_) -> exit(2),
+    Ok(doc) -> printLn(intToStr(docLen(doc))),
+  },
+}

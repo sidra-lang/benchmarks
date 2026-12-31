@@ -1,0 +1,31 @@
+// Pure Sidra Vec Sum Bandwidth (500 passes x 1,000,000 i64 reads) using `std.simd` I64x4
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.simd.{I64x4, splat, simdLoadArr, reduceAdd}
+use std.str.intToStr
+
+def fillArr(v: MutArray Int, i: Int, n: Int): Void =
+  if (i >= n) ()
+  else {
+    arraySet(v, i, (i * 17 + 3) % 997);
+    fillArr(v, i + 1, n)
+  }
+
+def sumOnePass(v: MutArray Int, i: Int, n: Int, acc0: I64x4, acc1: I64x4): Int =
+  if (i >= n) reduceAdd(acc0 + acc1)
+  else {
+    let a: I64x4 = simdLoadArr(v, i);
+    let b: I64x4 = simdLoadArr(v, i + 4);
+    sumOnePass(v, i + 8, n, acc0 + a, acc1 + b)
+  }
+
+def sumPasses(v: MutArray Int, p: Int, passes: Int, n: Int, z: I64x4, acc: Int): Int =
+  if (p >= passes) acc
+  else sumPasses(v, p + 1, passes, n, z, acc + sumOnePass(v, 0, n, z, z))
+
+def main(): Void = {
+  let n = 1000000;
+  let v = arrayNew(n, 0);
+  fillArr(v, 0, n);
+  let z: I64x4 = splat(0);
+  printLn(intToStr(sumPasses(v, 0, 500, n, z, 0)))
+}

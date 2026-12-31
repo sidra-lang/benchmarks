@@ -1,0 +1,8 @@
+name = "grace_vs_ichor"
+version = "0.1.0"
+src_dir = "src"
+
+[deps]
+json = { git = "github.com/sidra-lang/json.sdr", version = "0.3.0" }
+crypto = { git = "github.com/sidra-lang/crypto.sdr", version = "0.3.0" }
+compress = { git = "github.com/sidra-lang/compress.sdr", version = "0.3.0" }

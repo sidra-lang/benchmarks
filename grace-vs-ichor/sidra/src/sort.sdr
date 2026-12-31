@@ -1,0 +1,121 @@
+// Pure Sidra 11-bit Adaptive LSD Radix Sort on 2,000,000 i64s (fused 1-pass histogram)
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI. Z3-verified bucket kernel.
+use std.vec.{Vec, vecWithCap, vecPush, vecAt, vecSet, vecLen}
+use std.str.intToStr
+use sys.proc.exit
+
+pub verified def radixBucket(x: Int, shift: Int): Int
+  requires shift >= 0 && shift < 64
+  ensures b -> b >= 0 && b < 2048
+= ((x ^ (-9223372036854775807 - 1)) >>> shift) & 2047
+
+def fillLcg(a: Vec Int, aux: Vec Int, i: Int, n: Int, st: Int): Void =
+  if (i >= n) ()
+  else {
+    let next = (st * 1103515245 + 12345) & 2147483647;
+    vecPush(a, next);
+    vecPush(aux, 0);
+    fillLcg(a, aux, i + 1, n, next)
+  }
+
+def buildAllHists(
+  src: Vec Int,
+  h0: MutArray Int, h1: MutArray Int, h2: MutArray Int,
+  h3: MutArray Int, h4: MutArray Int, h5: MutArray Int,
+  i: Int, n: Int
+): Void =
+  if (i >= n) ()
+  else {
+    let v = vecAt(src, i);
+    let b0 = radixBucket(v, 0);
+    let b1 = radixBucket(v, 11);
+    let b2 = radixBucket(v, 22);
+    let b3 = radixBucket(v, 33);
+    let b4 = radixBucket(v, 44);
+    let b5 = radixBucket(v, 55);
+    arraySet(h0, b0, arrayGet(h0, b0) + 1);
+    arraySet(h1, b1, arrayGet(h1, b1) + 1);
+    arraySet(h2, b2, arrayGet(h2, b2) + 1);
+    arraySet(h3, b3, arrayGet(h3, b3) + 1);
+    arraySet(h4, b4, arrayGet(h4, b4) + 1);
+    arraySet(h5, b5, arrayGet(h5, b5) + 1);
+    buildAllHists(src, h0, h1, h2, h3, h4, h5, i + 1, n)
+  }
+
+def prefixSumCheck(counts: MutArray Int, i: Int, n: Int, total: Int, acc: Int, single: Bool): Bool =
+  if (i >= n) single
+  else {
+    let cnt = arrayGet(counts, i);
+    arraySet(counts, i, acc);
+    prefixSumCheck(counts, i + 1, n, total, acc + cnt, single || cnt == total)
+  }
+
+def scatterPass(src: Vec Int, dst: Vec Int, counts: MutArray Int, i: Int, n: Int, shift: Int): Void =
+  if (i >= n) ()
+  else {
+    let v = vecAt(src, i);
+    let b = radixBucket(v, shift);
+    let pos = arrayGet(counts, b);
+    vecSet(dst, pos, v);
+    arraySet(counts, b, pos + 1);
+    scatterPass(src, dst, counts, i + 1, n, shift)
+  }
+
+def copyBack(src: Vec Int, dst: Vec Int, i: Int, n: Int): Void =
+  if (i >= n) ()
+  else {
+    vecSet(dst, i, vecAt(src, i));
+    copyBack(src, dst, i + 1, n)
+  }
+
+def runPass(
+  cur: Vec Int, aux: Vec Int, counts: MutArray Int,
+  n: Int, shift: Int, swapped: Bool
+): (Vec Int, Vec Int, Bool) =
+  if (prefixSumCheck(counts, 0, 2048, n, 0, false)) (cur, aux, swapped)
+  else {
+    scatterPass(cur, aux, counts, 0, n, shift);
+    (aux, cur, !swapped)
+  }
+
+def sortAsc(a: Vec Int, aux: Vec Int): Void = {
+  let n = vecLen(a);
+  if (n <= 1) ()
+  else {
+    let h0 = arrayNew(2048, 0);
+    let h1 = arrayNew(2048, 0);
+    let h2 = arrayNew(2048, 0);
+    let h3 = arrayNew(2048, 0);
+    let h4 = arrayNew(2048, 0);
+    let h5 = arrayNew(2048, 0);
+    buildAllHists(a, h0, h1, h2, h3, h4, h5, 0, n);
+    let (c1, x1, s1) = runPass(a, aux, h0, n, 0, false);
+    let (c2, x2, s2) = runPass(c1, x1, h1, n, 11, s1);
+    let (c3, x3, s3) = runPass(c2, x2, h2, n, 22, s2);
+    let (c4, x4, s4) = runPass(c3, x3, h3, n, 33, s3);
+    let (c5, x5, s5) = runPass(c4, x4, h4, n, 44, s4);
+    let (c6, _, s6) = runPass(c5, x5, h5, n, 55, s5);
+    if (s6) copyBack(c6, a, 0, n) else ()
+  }
+}
+
+def verifyAndChecksum(a: Vec Int, i: Int, n: Int, acc: Int): Int =
+  if (i >= n) acc
+  else {
+    let cur = vecAt(a, i);
+    if (i > 0 && vecAt(a, i - 1) > cur) {
+      exit(2);
+      0
+    } else {
+      verifyAndChecksum(a, i + 1, n, (acc * 31 + cur) & 2147483647)
+    }
+  }
+
+def main(): Void = {
+  let n = 2000000;
+  let a: Vec Int = vecWithCap(n);
+  let aux: Vec Int = vecWithCap(n);
+  fillLcg(a, aux, 0, n, 42);
+  sortAsc(a, aux);
+  printLn(intToStr(verifyAndChecksum(a, 0, vecLen(a), 0)))
+}

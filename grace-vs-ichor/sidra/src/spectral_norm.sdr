@@ -1,0 +1,103 @@
+// Pure Sidra Spectral Norm (N=2000, 10 iterations, f64) using portable `std.simd` F64x4
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.math.sqrt
+use std.simd.{F64x4, splat, iota, simdLoadArr, reduceAdd}
+use std.str.intToStr
+
+def evalAVec(iv: F64x4, jv: F64x4, oneV: F64x4, halfV: F64x4): F64x4 = {
+  let ij = iv + jv;
+  let denom = ij * (ij + oneV) * halfV + iv + oneV;
+  oneV / denom
+}
+
+def multAvInner(
+  v: MutArray Float, iv: F64x4, iotaF: F64x4,
+  oneV: F64x4, halfV: F64x4,
+  j: Int, n: Int, acc: F64x4
+): Float =
+  if (j >= n) reduceAdd(acc)
+  else {
+    let jv: F64x4 = splat(intToFloat(j)) + iotaF;
+    let vj: F64x4 = simdLoadArr(v, j);
+    multAvInner(v, iv, iotaF, oneV, halfV, j + 4, n, acc + evalAVec(iv, jv, oneV, halfV) * vj)
+  }
+
+def multAv(
+  v: MutArray Float, out: MutArray Float,
+  iotaF: F64x4, oneV: F64x4, halfV: F64x4, zeroV: F64x4,
+  i: Int, n: Int
+): Void =
+  if (i >= n) ()
+  else {
+    let iv: F64x4 = splat(intToFloat(i));
+    arraySet(out, i, multAvInner(v, iv, iotaF, oneV, halfV, 0, n, zeroV));
+    multAv(v, out, iotaF, oneV, halfV, zeroV, i + 1, n)
+  }
+
+def multAtvInner(
+  v: MutArray Float, iv: F64x4, iotaF: F64x4,
+  oneV: F64x4, halfV: F64x4,
+  j: Int, n: Int, acc: F64x4
+): Float =
+  if (j >= n) reduceAdd(acc)
+  else {
+    let jv: F64x4 = splat(intToFloat(j)) + iotaF;
+    let vj: F64x4 = simdLoadArr(v, j);
+    multAtvInner(v, iv, iotaF, oneV, halfV, j + 4, n, acc + evalAVec(jv, iv, oneV, halfV) * vj)
+  }
+
+def multAtv(
+  v: MutArray Float, out: MutArray Float,
+  iotaF: F64x4, oneV: F64x4, halfV: F64x4, zeroV: F64x4,
+  i: Int, n: Int
+): Void =
+  if (i >= n) ()
+  else {
+    let iv: F64x4 = splat(intToFloat(i));
+    arraySet(out, i, multAtvInner(v, iv, iotaF, oneV, halfV, 0, n, zeroV));
+    multAtv(v, out, iotaF, oneV, halfV, zeroV, i + 1, n)
+  }
+
+def multAtAv(
+  v: MutArray Float, tmp: MutArray Float, out: MutArray Float,
+  iotaF: F64x4, oneV: F64x4, halfV: F64x4, zeroV: F64x4,
+  n: Int
+): Void = {
+  multAv(v, tmp, iotaF, oneV, halfV, zeroV, 0, n);
+  multAtv(tmp, out, iotaF, oneV, halfV, zeroV, 0, n)
+}
+
+def powerIter(
+  u: MutArray Float, v: MutArray Float, tmp: MutArray Float,
+  iotaF: F64x4, oneV: F64x4, halfV: F64x4, zeroV: F64x4,
+  n: Int, it: Int
+): Void =
+  if (it >= 10) ()
+  else {
+    multAtAv(u, tmp, v, iotaF, oneV, halfV, zeroV, n);
+    multAtAv(v, tmp, u, iotaF, oneV, halfV, zeroV, n);
+    powerIter(u, v, tmp, iotaF, oneV, halfV, zeroV, n, it + 1)
+  }
+
+def dotLoop(u: MutArray Float, v: MutArray Float, i: Int, n: Int, vbv: Float, vv: Float): (Float, Float) =
+  if (i >= n) (vbv, vv)
+  else {
+    let ui = arrayGet(u, i);
+    let vi = arrayGet(v, i);
+    dotLoop(u, v, i + 1, n, vbv + ui * vi, vv + vi * vi)
+  }
+
+def main(): Void = {
+  let n = 2000;
+  let u = arrayNew(n, 1.0);
+  let v = arrayNew(n, 0.0);
+  let tmp = arrayNew(n, 0.0);
+  let iotaF: F64x4 = iota();
+  let oneV: F64x4 = splat(1.0);
+  let halfV: F64x4 = splat(0.5);
+  let zeroV: F64x4 = splat(0.0);
+  powerIter(u, v, tmp, iotaF, oneV, halfV, zeroV, n, 0);
+  let (vbv, vv) = dotLoop(u, v, 0, n, 0.0, 0.0);
+  let ans = sqrt(vbv / vv);
+  printLn(intToStr(floatToInt(ans * 1000000000.0)))
+}

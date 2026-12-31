@@ -1,0 +1,15 @@
+// Pure Sidra Collatz steps (1..=1,000,000)
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.str.intToStr
+
+def collatzSteps(n: Int, steps: Int): Int =
+  if (n == 1) steps
+  else if ((n & 1) == 0) collatzSteps(n >>> 1, steps + 1)
+  else collatzSteps(n * 3 + 1, steps + 1)
+
+def sumCollatz(i: Int, limit: Int, acc: Int): Int =
+  if (i > limit) acc
+  else sumCollatz(i + 1, limit, acc + collatzSteps(i, 0))
+
+def main(): Void =
+  printLn(intToStr(sumCollatz(1, 1000000, 0)))

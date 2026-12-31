@@ -1,0 +1,10 @@
+// Pure Sidra Tail-Call LCG (50,000,000 self-TCO steps)
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.str.intToStr
+
+def lcgTail(n: Int, state: Int): Int =
+  if (n <= 0) state
+  else lcgTail(n - 1, (state * 1103515245 + 12345) & 2147483647)
+
+def main(): Void =
+  printLn(intToStr(lcgTail(50000000, 42)))

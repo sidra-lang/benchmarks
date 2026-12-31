@@ -1,0 +1,71 @@
+// Pure Sidra In-Place Hoare Quicksort on 2,000,000 i64 elements
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.vec.{Vec, vecWithCap, vecPush, vecAt, vecSet, vecLen}
+use std.str.intToStr
+use sys.proc.exit
+
+def scanLeft(a: Vec Int, i: Int, pivot: Int): Int =
+  if (vecAt(a, i) < pivot) scanLeft(a, i + 1, pivot)
+  else i
+
+def scanRight(a: Vec Int, j: Int, pivot: Int): Int =
+  if (vecAt(a, j) > pivot) scanRight(a, j - 1, pivot)
+  else j
+
+def partitionLoop(a: Vec Int, i0: Int, j0: Int, pivot: Int): (Int, Int) =
+  if (i0 > j0) (i0, j0)
+  else {
+    let i = scanLeft(a, i0, pivot);
+    let j = scanRight(a, j0, pivot);
+    if (i <= j) {
+      let tmp = vecAt(a, i);
+      vecSet(a, i, vecAt(a, j));
+      vecSet(a, j, tmp);
+      partitionLoop(a, i + 1, j - 1, pivot)
+    } else {
+      (i, j)
+    }
+  }
+
+def qsort(a: Vec Int, lo: Int, hi: Int): Void =
+  if (lo >= hi) ()
+  else {
+    let mid = lo + ((hi - lo) >>> 1);
+    let pivot = vecAt(a, mid);
+    let (i, j) = partitionLoop(a, lo, hi, pivot);
+    if (j - lo < hi - i) {
+      if (lo < j) qsort(a, lo, j) else ();
+      qsort(a, i, hi)
+    } else {
+      if (i < hi) qsort(a, i, hi) else ();
+      qsort(a, lo, j)
+    }
+  }
+
+def fillLcg(a: Vec Int, i: Int, n: Int, st: Int): Void =
+  if (i >= n) ()
+  else {
+    let next = (st * 1103515245 + 12345) & 2147483647;
+    vecPush(a, next);
+    fillLcg(a, i + 1, n, next)
+  }
+
+def verifyAndChecksum(a: Vec Int, i: Int, n: Int, acc: Int): Int =
+  if (i >= n) acc
+  else {
+    let cur = vecAt(a, i);
+    if (i > 0 && vecAt(a, i - 1) > cur) {
+      exit(2);
+      0
+    } else {
+      verifyAndChecksum(a, i + 1, n, (acc * 31 + cur) & 2147483647)
+    }
+  }
+
+def main(): Void = {
+  let n = 2000000;
+  let a: Vec Int = vecWithCap(n);
+  fillLcg(a, 0, n, 42);
+  qsort(a, 0, n - 1);
+  printLn(intToStr(verifyAndChecksum(a, 0, vecLen(a), 0)))
+}

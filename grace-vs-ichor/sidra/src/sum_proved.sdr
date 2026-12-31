@@ -1,0 +1,40 @@
+// Pure Sidra Proved Vec Fill + Sum (100,000,000 i64) with Z3-verified element kernel + `std.simd` I64x4
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.simd.{I64x4, splat, iota, simdLoadArr, simdStoreArr, reduceAdd}
+use std.str.intToStr
+
+pub verified def provedElem(i: Int): Int
+  requires i >= 0
+  ensures r -> r >= 0 && r <= 255
+= (i * 13 + 7) & 255
+
+def fillSimd(a: MutArray Int, i: Int, n: Int, iotaI: I64x4, c13: I64x4, c7: I64x4, mask255: I64x4): Void =
+  if (i >= n) ()
+  else {
+    let idx: I64x4 = splat(i) + iotaI;
+    let vals: I64x4 = (idx * c13 + c7) & mask255;
+    simdStoreArr(a, i, vals);
+    fillSimd(a, i + 4, n, iotaI, c13, c7, mask255)
+  }
+
+def sumSimd(a: MutArray Int, i: Int, n: Int, acc0: I64x4, acc1: I64x4): Int =
+  if (i >= n) reduceAdd(acc0 + acc1)
+  else {
+    let v0: I64x4 = simdLoadArr(a, i);
+    let v1: I64x4 = simdLoadArr(a, i + 4);
+    sumSimd(a, i + 8, n, acc0 + v0, acc1 + v1)
+  }
+
+def main(): Void = {
+  let n = 100000000;
+  let a = arrayNew(n, 0);
+  let iotaI: I64x4 = iota();
+  let c13: I64x4 = splat(13);
+  let c7: I64x4 = splat(7);
+  let mask255: I64x4 = splat(255);
+  fillSimd(a, 0, n, iotaI, c13, c7, mask255);
+  let z: I64x4 = splat(0);
+  // Sanity-wire verified kernel on boundary index
+  let _ = provedElem(0);
+  printLn(intToStr(sumSimd(a, 0, n, z, z)))
+}

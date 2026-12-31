@@ -1,0 +1,41 @@
+// Pure Sidra HashMap benchmark (1M inserts + 1M lookups + 500k deletes) using built-in `std.map`
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.option.{Some, None}
+use std.map.{Map, mapWithCapacity, mapInsert, mapGet, mapRemove, mapLen}
+use std.str.intToStr
+
+def insertLoop(m: Map Int Int, i: Int, n: Int): Void =
+  if (i >= n) ()
+  else {
+    let k = (i * 2654435761) & 2147483647;
+    mapInsert(m, k, i * 3 + 7);
+    insertLoop(m, i + 1, n)
+  }
+
+def lookupLoop(m: Map Int Int, i: Int, n: Int, acc: Int): Int =
+  if (i >= n) acc
+  else {
+    let k = (i * 2654435761) & 2147483647;
+    let v = match mapGet(m, k) {
+      Some(x) -> x,
+      None -> 0,
+    };
+    lookupLoop(m, i + 1, n, acc + v)
+  }
+
+def removeLoop(m: Map Int Int, i: Int, n: Int): Void =
+  if (i >= n) ()
+  else {
+    let k = (i * 2654435761) & 2147483647;
+    let _ = mapRemove(m, k);
+    removeLoop(m, i + 1, n)
+  }
+
+def main(): Void = {
+  let n = 1000000;
+  let m: Map Int Int = mapWithCapacity(n);
+  insertLoop(m, 0, n);
+  let acc = lookupLoop(m, 0, n, 0);
+  removeLoop(m, 0, 500000);
+  printLn(intToStr(acc + mapLen(m)))
+}

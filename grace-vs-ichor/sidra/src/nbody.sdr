@@ -1,0 +1,172 @@
+// Pure Sidra 5-Body Solar System Gravitational Simulation (5,000,000 f64 steps)
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.math.sqrt
+use std.str.intToStr
+
+def energyInner(
+  x: MutArray Float, y: MutArray Float, z: MutArray Float,
+  mass: MutArray Float,
+  i: Int, j: Int, xi: Float, yi: Float, zi: Float, mi: Float, e: Float
+): Float =
+  if (j >= 5) e
+  else {
+    let dx = xi - arrayGet(x, j);
+    let dy = yi - arrayGet(y, j);
+    let dz = zi - arrayGet(z, j);
+    let dist = sqrt(dx * dx + dy * dy + dz * dz);
+    energyInner(x, y, z, mass, i, j + 1, xi, yi, zi, mi, e - (mi * arrayGet(mass, j)) / dist)
+  }
+
+def energyOuter(
+  x: MutArray Float, y: MutArray Float, z: MutArray Float,
+  vx: MutArray Float, vy: MutArray Float, vz: MutArray Float,
+  mass: MutArray Float, i: Int, e: Float
+): Float =
+  if (i >= 5) e
+  else {
+    let vxi = arrayGet(vx, i);
+    let vyi = arrayGet(vy, i);
+    let vzi = arrayGet(vz, i);
+    let mi = arrayGet(mass, i);
+    let e1 = e + 0.5 * mi * (vxi * vxi + vyi * vyi + vzi * vzi);
+    let e2 = energyInner(x, y, z, mass, i, i + 1, arrayGet(x, i), arrayGet(y, i), arrayGet(z, i), mi, e1);
+    energyOuter(x, y, z, vx, vy, vz, mass, i + 1, e2)
+  }
+
+def advanceInner(
+  x: MutArray Float, y: MutArray Float, z: MutArray Float,
+  vx: MutArray Float, vy: MutArray Float, vz: MutArray Float,
+  mass: MutArray Float,
+  j: Int, xi: Float, yi: Float, zi: Float, mi: Float,
+  vxi: Float, vyi: Float, vzi: Float, dt: Float
+): (Float, Float, Float) =
+  if (j >= 5) (vxi, vyi, vzi)
+  else {
+    let dx = xi - arrayGet(x, j);
+    let dy = yi - arrayGet(y, j);
+    let dz = zi - arrayGet(z, j);
+    let d2 = dx * dx + dy * dy + dz * dz;
+    let mag = dt / (d2 * sqrt(d2));
+    let mj = arrayGet(mass, j);
+    let fMj = mj * mag;
+    let fMi = mi * mag;
+    arraySet(vx, j, arrayGet(vx, j) + dx * fMi);
+    arraySet(vy, j, arrayGet(vy, j) + dy * fMi);
+    arraySet(vz, j, arrayGet(vz, j) + dz * fMi);
+    advanceInner(x, y, z, vx, vy, vz, mass, j + 1, xi, yi, zi, mi, vxi - dx * fMj, vyi - dy * fMj, vzi - dz * fMj, dt)
+  }
+
+def advancePairs(
+  x: MutArray Float, y: MutArray Float, z: MutArray Float,
+  vx: MutArray Float, vy: MutArray Float, vz: MutArray Float,
+  mass: MutArray Float, i: Int, dt: Float
+): Void =
+  if (i >= 5) ()
+  else {
+    let (vxi, vyi, vzi) = advanceInner(
+      x, y, z, vx, vy, vz, mass,
+      i + 1, arrayGet(x, i), arrayGet(y, i), arrayGet(z, i), arrayGet(mass, i),
+      arrayGet(vx, i), arrayGet(vy, i), arrayGet(vz, i), dt
+    );
+    arraySet(vx, i, vxi);
+    arraySet(vy, i, vyi);
+    arraySet(vz, i, vzi);
+    advancePairs(x, y, z, vx, vy, vz, mass, i + 1, dt)
+  }
+
+def advancePositions(
+  x: MutArray Float, y: MutArray Float, z: MutArray Float,
+  vx: MutArray Float, vy: MutArray Float, vz: MutArray Float,
+  i: Int, dt: Float
+): Void =
+  if (i >= 5) ()
+  else {
+    arraySet(x, i, arrayGet(x, i) + dt * arrayGet(vx, i));
+    arraySet(y, i, arrayGet(y, i) + dt * arrayGet(vy, i));
+    arraySet(z, i, arrayGet(z, i) + dt * arrayGet(vz, i));
+    advancePositions(x, y, z, vx, vy, vz, i + 1, dt)
+  }
+
+def simLoop(
+  x: MutArray Float, y: MutArray Float, z: MutArray Float,
+  vx: MutArray Float, vy: MutArray Float, vz: MutArray Float,
+  mass: MutArray Float, step: Int, steps: Int
+): Void =
+  if (step >= steps) ()
+  else {
+    advancePairs(x, y, z, vx, vy, vz, mass, 0, 0.01);
+    advancePositions(x, y, z, vx, vy, vz, 0, 0.01);
+    simLoop(x, y, z, vx, vy, vz, mass, step + 1, steps)
+  }
+
+def sumMomentum(
+  vx: MutArray Float, vy: MutArray Float, vz: MutArray Float,
+  mass: MutArray Float, i: Int, px: Float, py: Float, pz: Float
+): (Float, Float, Float) =
+  if (i >= 5) (px, py, pz)
+  else {
+    let m = arrayGet(mass, i);
+    sumMomentum(vx, vy, vz, mass, i + 1, px + arrayGet(vx, i) * m, py + arrayGet(vy, i) * m, pz + arrayGet(vz, i) * m)
+  }
+
+def main(): Void = {
+  let pi = 3.14159265358979323;
+  let solarMass = 4.0 * pi * pi;
+  let daysPerYear = 365.24;
+
+  let x = arrayNew(5, 0.0);
+  let y = arrayNew(5, 0.0);
+  let z = arrayNew(5, 0.0);
+  let vx = arrayNew(5, 0.0);
+  let vy = arrayNew(5, 0.0);
+  let vz = arrayNew(5, 0.0);
+  let mass = arrayNew(5, 0.0);
+
+  // Sun
+  arraySet(mass, 0, solarMass);
+  // Jupiter
+  arraySet(x, 1, 4.84143144246472090);
+  arraySet(y, 1, -1.16032004402742839);
+  arraySet(z, 1, -1.03622044471123109e-01);
+  arraySet(vx, 1, 1.66007664274403694e-03 * daysPerYear);
+  arraySet(vy, 1, 7.69901118419740425e-03 * daysPerYear);
+  arraySet(vz, 1, -6.90460016972063023e-05 * daysPerYear);
+  arraySet(mass, 1, 9.54791938424326609e-04 * solarMass);
+  // Saturn
+  arraySet(x, 2, 8.34336671824457987);
+  arraySet(y, 2, 4.12479856412430479);
+  arraySet(z, 2, -4.03523417114321381e-01);
+  arraySet(vx, 2, -2.76742510726862411e-03 * daysPerYear);
+  arraySet(vy, 2, 4.99852801234917238e-03 * daysPerYear);
+  arraySet(vz, 2, 2.30417297573763929e-05 * daysPerYear);
+  arraySet(mass, 2, 2.85885980666130812e-04 * solarMass);
+  // Uranus
+  arraySet(x, 3, 1.28943695621391310e+01);
+  arraySet(y, 3, -1.51111514016986312e+01);
+  arraySet(z, 3, -2.23307578892655734e-01);
+  arraySet(vx, 3, 2.96460137564761618e-03 * daysPerYear);
+  arraySet(vy, 3, 2.37847173959480950e-03 * daysPerYear);
+  arraySet(vz, 3, -2.96589568540237556e-05 * daysPerYear);
+  arraySet(mass, 3, 4.36624404335156298e-05 * solarMass);
+  // Neptune
+  arraySet(x, 4, 1.53796971148509165e+01);
+  arraySet(y, 4, -2.59193146099879641e+01);
+  arraySet(z, 4, 1.79258772950371181e-01);
+  arraySet(vx, 4, 2.68067772490389322e-03 * daysPerYear);
+  arraySet(vy, 4, 1.62824170038242295e-03 * daysPerYear);
+  arraySet(vz, 4, -9.51592254519715870e-05 * daysPerYear);
+  arraySet(mass, 4, 5.15138902046611451e-05 * solarMass);
+
+  let (px, py, pz) = sumMomentum(vx, vy, vz, mass, 0, 0.0, 0.0, 0.0);
+  arraySet(vx, 0, (0.0 - px) / solarMass);
+  arraySet(vy, 0, (0.0 - py) / solarMass);
+  arraySet(vz, 0, (0.0 - pz) / solarMass);
+
+  let e0 = energyOuter(x, y, z, vx, vy, vz, mass, 0, 0.0);
+  simLoop(x, y, z, vx, vy, vz, mass, 0, 5000000);
+  let e1 = energyOuter(x, y, z, vx, vy, vz, mass, 0, 0.0);
+
+  let q0 = floatToInt(e0 * 1000000000.0 - 0.5);
+  let q1 = floatToInt(e1 * 1000000000.0 - 0.5);
+  printLn(intToStr(q0 + q1))
+}

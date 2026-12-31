@@ -1,0 +1,255 @@
+name: "Benchmark: Grace vs Ichor (17-Workload Suite)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions runner platform"
+        type: choice
+        default: "macos-15"
+        options:
+          - macos-15
+          - ubuntu-24.04
+      sidra_version:
+        description: "Sidra release tag (e.g. latest or v0.10.0)"
+        type: string
+        default: "latest"
+      grace_version:
+        description: "Grace release tag (e.g. latest or v0.3.9)"
+        type: string
+        default: "latest"
+      ichor_version:
+        description: "Ichor release tag (e.g. latest or v0.10.2)"
+        type: string
+        default: "latest"
+      runs_stdlib:
+        description: "ABBA interleaved rounds for Track 1 (8 Stdlib workloads)"
+        type: string
+        default: "7"
+      runs_codegen:
+        description: "ABBA interleaved rounds for Track 2 (9 Codegen workloads)"
+        type: string
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  bench-grace-vs-ichor:
+    name: "grace-vs-ichor (${{ inputs.runner || 'macos-15' }})"
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve exact Sidra, Grace & Ichor release tags and commit SHAs
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQ_SIDRA: ${{ inputs.sidra_version || 'latest' }}
+          REQ_GRACE: ${{ inputs.grace_version || 'latest' }}
+          REQ_ICHOR: ${{ inputs.ichor_version || 'latest' }}
+        run: |
+          if [ "$REQ_SIDRA" = "latest" ]; then
+            SIDRA_TAG="$(gh api repos/sidra-lang/sidra.sdr/releases/latest --jq .tag_name)"
+          else
+            SIDRA_TAG="$REQ_SIDRA"
+          fi
+          SIDRA_SHA="$(gh api "repos/sidra-lang/sidra.sdr/commits/${SIDRA_TAG}" --jq .sha)"
+
+          if [ "$REQ_GRACE" = "latest" ]; then
+            GRACE_TAG="$(gh api repos/egoist/grace/releases/latest --jq .tag_name)"
+          else
+            GRACE_TAG="$REQ_GRACE"
+          fi
+          GRACE_SHA="$(gh api "repos/egoist/grace/commits/${GRACE_TAG}" --jq .sha)"
+
+          if [ "$REQ_ICHOR" = "latest" ]; then
+            ICHOR_TAG="$(gh api repos/yetone/ichor/releases/latest --jq .tag_name)"
+          else
+            ICHOR_TAG="$REQ_ICHOR"
+          fi
+          ICHOR_SHA="$(gh api "repos/yetone/ichor/commits/${ICHOR_TAG}" --jq .sha)"
+
+          echo "sidra_tag=$SIDRA_TAG" >> "$GITHUB_OUTPUT"
+          echo "sidra_sha=$SIDRA_SHA" >> "$GITHUB_OUTPUT"
+          echo "grace_tag=$GRACE_TAG" >> "$GITHUB_OUTPUT"
+          echo "grace_sha=$GRACE_SHA" >> "$GITHUB_OUTPUT"
+          echo "ichor_tag=$ICHOR_TAG" >> "$GITHUB_OUTPUT"
+          echo "ichor_sha=$ICHOR_SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved Sidra: $SIDRA_TAG ($SIDRA_SHA)"
+          echo "Resolved Grace: $GRACE_TAG ($GRACE_SHA)"
+          echo "Resolved Ichor: $ICHOR_TAG ($ICHOR_SHA)"
+
+      - name: Install system dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install z3
+          clang --version | head -n 1
+          z3 --version
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang xz-utils
+          Z3_VER="5.3.3"
+          Z3_DIR="z3-${Z3_VER}-x64-glibc-2.39"
+          TMP_Z3="$(mktemp -d)"
+          curl -fsSL --retry 3 "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VER}/${Z3_DIR}.zip" -o "$TMP_Z3/z3.zip"
+          unzip -q "$TMP_Z3/z3.zip" -d "$TMP_Z3"
+          mkdir -p "$HOME/.local/z3/bin"
+          install -m 0755 "$TMP_Z3/${Z3_DIR}/bin/z3" "$HOME/.local/z3/bin/z3"
+          rm -rf "$TMP_Z3"
+          echo "$HOME/.local/z3/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/z3/bin/z3" --version
+          clang --version | head -n 1
+
+      - name: Install Sidra (${{ steps.resolve.outputs.sidra_tag }})
+        env:
+          SIDRA_TAG: ${{ steps.resolve.outputs.sidra_tag }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="sidra-${SIDRA_TAG}-darwin-arm64.tar.gz"
+          else
+            ASSET="sidra-${SIDRA_TAG}-linux-x86_64.tar.gz"
+          fi
+          mkdir -p "$HOME/.sidra"
+          curl -fsSL --retry 3 "https://github.com/sidra-lang/sidra.sdr/releases/download/${SIDRA_TAG}/${ASSET}" \
+            | tar -xz -C "$HOME/.sidra" --strip-components=1
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          echo "SIDRA_BIN=$HOME/.sidra/bin/sidra" >> "$GITHUB_ENV"
+          "$HOME/.sidra/bin/sidra" --version
+
+      - name: Install Grace (${{ steps.resolve.outputs.grace_tag }}) & clone official bench sources
+        env:
+          GRACE_TAG: ${{ steps.resolve.outputs.grace_tag }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="grace-${GRACE_TAG}-aarch64-apple-darwin.tar.gz"
+          else
+            ASSET="grace-${GRACE_TAG}-x86_64-unknown-linux-gnu.tar.gz"
+          fi
+          mkdir -p "$HOME/.local/grace"
+          curl -fsSL --retry 3 "https://github.com/egoist/grace/releases/download/${GRACE_TAG}/${ASSET}" \
+            | tar -xz -C "$HOME/.local/grace"
+          GRACE_EXE="$(find "$HOME/.local/grace" -type f -name grace | head -n 1)"
+          chmod +x "$GRACE_EXE"
+          echo "$(dirname "$GRACE_EXE")" >> "$GITHUB_PATH"
+          echo "GRACE_BIN=$GRACE_EXE" >> "$GITHUB_ENV"
+          "$GRACE_EXE" --version
+          git clone --depth 1 --branch "${GRACE_TAG}" https://github.com/egoist/grace.git /tmp/grace-repo
+          echo "GRACE_REPO=/tmp/grace-repo" >> "$GITHUB_ENV"
+
+      - name: Install Ichor (${{ steps.resolve.outputs.ichor_tag }}) & clone official bench sources
+        env:
+          ICHOR_TAG: ${{ steps.resolve.outputs.ichor_tag }}
+        run: |
+          ICHOR_VER="${ICHOR_TAG#v}"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="ichor-${ICHOR_VER}-darwin-arm64"
+          else
+            ASSET="ichor-${ICHOR_VER}-linux-x64"
+          fi
+          mkdir -p "$HOME/.local/ichor"
+          curl -fsSL --retry 3 "https://github.com/yetone/ichor/releases/download/${ICHOR_TAG}/${ASSET}" \
+            -o "$HOME/.local/ichor/ichor"
+          chmod +x "$HOME/.local/ichor/ichor"
+          echo "$HOME/.local/ichor" >> "$GITHUB_PATH"
+          echo "ICHOR_BIN=$HOME/.local/ichor/ichor" >> "$GITHUB_ENV"
+          "$HOME/.local/ichor/ichor" --version
+          git clone --depth 1 --branch "${ICHOR_TAG}" https://github.com/yetone/ichor.git /tmp/ichor-repo
+          echo "ICHOR_REPO=/tmp/ichor-repo" >> "$GITHUB_ENV"
+
+      - name: Run official compliance gates (JSONTestSuite, RFC 4648, RFC 3720)
+        id: compliance
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          TMP_COMP="$(mktemp -d)"
+
+          # 1. Official JSONTestSuite against sidra-lang/json.sdr v0.3.0
+          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/json.sdr.git "$TMP_COMP/json.sdr"
+          (cd "$TMP_COMP/json.sdr" && "$SIDRA_BIN" fetch && "$SIDRA_BIN" verify && "$SIDRA_BIN" test --release && "$SIDRA_BIN" build tools/json_test_decoder.sdr -O2 -o "$TMP_COMP/json_test_decoder")
+          git clone --depth 1 https://github.com/nst/JSONTestSuite.git "$TMP_COMP/JSONTestSuite"
+          JT_LINE="$(python3 - "$TMP_COMP/json_test_decoder" "$TMP_COMP/JSONTestSuite/test_parsing" <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+          dec, suite = sys.argv[1], Path(sys.argv[2])
+          yp = yt = np_ = nt = 0
+          for p in sorted(suite.glob("*.json")):
+              name = p.name
+              if name.startswith("y_"):
+                  yt += 1
+                  r = subprocess.run([dec, str(p)], capture_output=True)
+                  if r.returncode == 0:
+                      yp += 1
+              elif name.startswith("n_"):
+                  nt += 1
+                  r = subprocess.run([dec, str(p)], capture_output=True)
+                  if r.returncode != 0:
+                      np_ += 1
+          print(f"y_ {yp}/{yt} ({yp/yt*100:.1f}%), n_ {np_}/{nt} ({np_/nt*100:.1f}%), total {yp+np_}/{yt+nt} ({(yp+np_)/(yt+nt)*100:.1f}%)")
+          if yp != yt or np_ != nt:
+              sys.exit(1)
+          PY
+          )"
+          echo "JSONTestSuite: $JT_LINE"
+          echo "json_suite=$JT_LINE" >> "$GITHUB_OUTPUT"
+
+          # 2. Official crypto.sdr v0.3.0 (Z3 verify + RFC 4648 release tests)
+          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/crypto.sdr.git "$TMP_COMP/crypto.sdr"
+          (cd "$TMP_COMP/crypto.sdr" && "$SIDRA_BIN" verify && "$SIDRA_BIN" test --release)
+          echo "crypto_spec=Z3 verified + RFC 4648 spec suite 100% PASS" >> "$GITHUB_OUTPUT"
+
+          # 3. Official compress.sdr v0.3.0 (Z3 verify + RFC 3720 CRC-32C release tests)
+          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/compress.sdr.git "$TMP_COMP/compress.sdr"
+          (cd "$TMP_COMP/compress.sdr" && "$SIDRA_BIN" verify && "$SIDRA_BIN" test --release)
+          echo "compress_spec=Z3 verified + RFC 3720 CRC-32C spec suite 100% PASS" >> "$GITHUB_OUTPUT"
+
+          rm -rf "$TMP_COMP"
+
+      - name: Run 17-workload Sidra vs Grace vs Ichor benchmark & render 4:5 chart
+        env:
+          BENCH_RUNNER: "GitHub Actions ${{ inputs.runner || 'macos-15' }}"
+          SIDRA_REF: ${{ steps.resolve.outputs.sidra_tag }}
+          SIDRA_SHA: ${{ steps.resolve.outputs.sidra_sha }}
+          GRACE_REF: ${{ steps.resolve.outputs.grace_tag }}
+          GRACE_SHA: ${{ steps.resolve.outputs.grace_sha }}
+          ICHOR_REF: ${{ steps.resolve.outputs.ichor_tag }}
+          ICHOR_SHA: ${{ steps.resolve.outputs.ichor_sha }}
+          JSON_SUITE_SUMMARY: ${{ steps.compliance.outputs.json_suite }}
+          CRYPTO_SPEC_SUMMARY: ${{ steps.compliance.outputs.crypto_spec }}
+          COMPRESS_SPEC_SUMMARY: ${{ steps.compliance.outputs.compress_spec }}
+        run: |
+          python3 grace-vs-ichor/scripts/bench.py \
+            --runs-stdlib "${{ inputs.runs_stdlib || '7' }}" \
+            --runs-codegen "${{ inputs.runs_codegen || '5' }}" \
+            --warmup 1 \
+            --chart \
+            --json grace-vs-ichor/.bench_data/results.json \
+            --csv grace-vs-ichor/.bench_data/results.csv \
+            --summary-md grace-vs-ichor/.bench_data/summary.md \
+            --chart-out grace-vs-ichor/assets/sidra-vs-grace-vs-ichor.png
+
+      - name: Write Markdown comparison table to GitHub Job Summary
+        run: |
+          cat grace-vs-ichor/.bench_data/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark results & 4:5 comparison chart
+        uses: actions/upload-artifact@v4
+        with:
+          name: grace-vs-ichor-${{ inputs.runner || 'macos-15' }}
+          path: |
+            grace-vs-ichor/.bench_data/results.json
+            grace-vs-ichor/.bench_data/results.csv
+            grace-vs-ichor/.bench_data/summary.md
+            grace-vs-ichor/assets/sidra-vs-grace-vs-ichor.png
+          retention-days: 30

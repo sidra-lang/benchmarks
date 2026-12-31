@@ -1,0 +1,19 @@
+// Pure Sidra CRC-32C (Castagnoli, 100 MB) using official `sidra-lang/compress.sdr` v0.3.0
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.bytes.{Bytes, bytesZeroed, bytesSet}
+use std.str.intToStr
+use compress.crc32cBytes
+
+def fillSparse(b: Bytes, i: Int, n: Int): Void =
+  if (i >= n) ()
+  else {
+    bytesSet(b, i, (i * 19 + 7) & 255);
+    fillSparse(b, i + 4096, n)
+  }
+
+def main(): Void = {
+  let n = 100000000;
+  let b = bytesZeroed(n);
+  fillSparse(b, 0, n);
+  printLn(intToStr(crc32cBytes(b)))
+}

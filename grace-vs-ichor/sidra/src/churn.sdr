@@ -1,0 +1,33 @@
+// Pure Sidra 4.0 GB heap churn benchmark (500 x 1M i64 = 4 GB) using `MutArray` + `std.simd` I64x4
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.simd.{I64x4, splat, simdLoadArr, reduceAdd}
+use std.str.intToStr
+
+def fillArr(a: MutArray Int, i: Int, n: Int, r: Int): Void =
+  if (i >= n) ()
+  else {
+    arraySet(a, i, (i * 17 + r) % 997);
+    fillArr(a, i + 1, n, r)
+  }
+
+def sumArr(a: MutArray Int, i: Int, n: Int, acc0: I64x4, acc1: I64x4): Int =
+  if (i >= n) reduceAdd(acc0 + acc1)
+  else {
+    let v0: I64x4 = simdLoadArr(a, i);
+    let v1: I64x4 = simdLoadArr(a, i + 4);
+    sumArr(a, i + 8, n, acc0 + v0, acc1 + v1)
+  }
+
+def runRounds(r: Int, rounds: Int, n: Int, z: I64x4, total: Int): Int =
+  if (r >= rounds) total
+  else {
+    let a = arrayNew(n, 0);
+    fillArr(a, 0, n, r);
+    let s = sumArr(a, 0, n, z, z);
+    runRounds(r + 1, rounds, n, z, total + s)
+  }
+
+def main(): Void = {
+  let z: I64x4 = splat(0);
+  printLn(intToStr(runRounds(0, 500, 1000000, z, 0)))
+}

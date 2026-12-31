@@ -1,0 +1,18 @@
+// Pure Sidra SHA-256 benchmark (64 MiB digest) using built-in `std.sha256`
+// Zero `Cell`, zero `while`, zero `unsafe`, zero C FFI.
+use std.bytes.{Bytes, bytesZeroed, bytesSet}
+use std.sha256.sha256HexBytes
+
+def fillSparse(b: Bytes, i: Int, n: Int): Void =
+  if (i >= n) ()
+  else {
+    bytesSet(b, i, (i * 31 + 17) & 255);
+    fillSparse(b, i + 4096, n)
+  }
+
+def main(): Void = {
+  let n = 67108864;
+  let b = bytesZeroed(n);
+  fillSparse(b, 0, n);
+  printLn(sha256HexBytes(b))
+}
