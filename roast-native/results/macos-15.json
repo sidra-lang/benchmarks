@@ -1,0 +1,183 @@
+{
+  "meta": {
+    "timestamp_utc": "2027-01-01T13:54:45Z",
+    "runner": "GitHub Actions macos-15",
+    "os": "Darwin",
+    "arch": "arm64",
+    "cpu_model": "Apple M1 (Virtual)",
+    "sidra_version": "sidra 0.12.0",
+    "sidra_ref": "v0.12.0",
+    "sidra_sha": "fb84a4c6310528994404c9084cd3f8b63f425c24",
+    "rounds": 3,
+    "parity": {
+      "arena": "480/480 exact",
+      "bench_gc": "5/5 exact"
+    }
+  },
+  "arena_compile": {
+    "roast_native": {
+      "median_wall_ms": 1761.8,
+      "median_native_emit_o_ms": 71,
+      "stripped_bytes": 427448
+    },
+    "llvm_o2": {
+      "median_wall_ms": 2973.3,
+      "median_native_emit_o_ms": 0,
+      "stripped_bytes": 304032
+    },
+    "llvm_dev": {
+      "median_wall_ms": 1276.4,
+      "median_native_emit_o_ms": 0,
+      "stripped_bytes": 595424
+    }
+  },
+  "arena_runtime": {
+    "jobs": {
+      "mix": {
+        "roast_native_ms": 6.03,
+        "llvm_o2_ms": 3.432,
+        "ratio_vs_o2": 1.757
+      },
+      "nbody": {
+        "roast_native_ms": 6.086,
+        "llvm_o2_ms": 0.832,
+        "ratio_vs_o2": 7.317
+      },
+      "matrix": {
+        "roast_native_ms": 6.617,
+        "llvm_o2_ms": 1.147,
+        "ratio_vs_o2": 5.767
+      },
+      "sieve": {
+        "roast_native_ms": 6.401,
+        "llvm_o2_ms": 1.989,
+        "ratio_vs_o2": 3.219
+      },
+      "sort": {
+        "roast_native_ms": 13.622,
+        "llvm_o2_ms": 7.835,
+        "ratio_vs_o2": 1.739
+      },
+      "words": {
+        "roast_native_ms": 27.011,
+        "llvm_o2_ms": 13.109,
+        "ratio_vs_o2": 2.06
+      },
+      "route": {
+        "roast_native_ms": 11.507,
+        "llvm_o2_ms": 5.483,
+        "ratio_vs_o2": 2.099
+      },
+      "life": {
+        "roast_native_ms": 3.25,
+        "llvm_o2_ms": 2.123,
+        "ratio_vs_o2": 1.531
+      },
+      "trees": {
+        "roast_native_ms": 5.337,
+        "llvm_o2_ms": 1.08,
+        "ratio_vs_o2": 4.943
+      },
+      "shapes": {
+        "roast_native_ms": 8.336,
+        "llvm_o2_ms": 6.062,
+        "ratio_vs_o2": 1.375
+      },
+      "lru": {
+        "roast_native_ms": 8.196,
+        "llvm_o2_ms": 4.737,
+        "ratio_vs_o2": 1.73
+      },
+      "snapshots": {
+        "roast_native_ms": 12.544,
+        "llvm_o2_ms": 11.527,
+        "ratio_vs_o2": 1.088
+      },
+      "parse": {
+        "roast_native_ms": 6.663,
+        "llvm_o2_ms": 3.113,
+        "ratio_vs_o2": 2.141
+      },
+      "vm": {
+        "roast_native_ms": 7.865,
+        "llvm_o2_ms": 3.276,
+        "ratio_vs_o2": 2.4
+      },
+      "markdown": {
+        "roast_native_ms": 6.553,
+        "llvm_o2_ms": 3.472,
+        "ratio_vs_o2": 1.887
+      },
+      "squeeze": {
+        "roast_native_ms": 6.677,
+        "llvm_o2_ms": 3.794,
+        "ratio_vs_o2": 1.76
+      },
+      "regex": {
+        "roast_native_ms": 13.851,
+        "llvm_o2_ms": 7.411,
+        "ratio_vs_o2": 1.869
+      },
+      "bigint": {
+        "roast_native_ms": 35.516,
+        "llvm_o2_ms": 7.973,
+        "ratio_vs_o2": 4.455
+      },
+      "json": {
+        "roast_native_ms": 13.588,
+        "llvm_o2_ms": 7.343,
+        "ratio_vs_o2": 1.85
+      },
+      "digest": {
+        "roast_native_ms": 1.801,
+        "llvm_o2_ms": 1.219,
+        "ratio_vs_o2": 1.477
+      }
+    },
+    "geomean_roast_native_ms": 8.348,
+    "geomean_llvm_o2_ms": 3.671,
+    "geomean_ratio_vs_o2": 2.274
+  },
+  "bench_gc_compile": {
+    "roast_native": {
+      "wall_ms": 841.6,
+      "stripped_bytes": 125608
+    },
+    "llvm_o2": {
+      "wall_ms": 1103.8,
+      "stripped_bytes": 125032
+    }
+  },
+  "bench_gc": {
+    "scenarios": {
+      "short_lived_alloc": {
+        "roast_native_ms": 163.92,
+        "llvm_o2_ms": 89.0,
+        "ratio_vs_o2": 1.842
+      },
+      "large_graph_traverse": {
+        "roast_native_ms": 127.08,
+        "llvm_o2_ms": 67.24,
+        "ratio_vs_o2": 1.89
+      },
+      "large_array_wb": {
+        "roast_native_ms": 213.21,
+        "llvm_o2_ms": 97.53,
+        "ratio_vs_o2": 2.186
+      },
+      "streaming_large_rss": {
+        "roast_native_ms": 6.5,
+        "llvm_o2_ms": 8.0,
+        "ratio_vs_o2": 0.812
+      },
+      "multicore_par": {
+        "roast_native_ms": 191.11,
+        "llvm_o2_ms": 96.65,
+        "ratio_vs_o2": 1.977
+      }
+    },
+    "geomean_roast_native_ms": 88.79,
+    "geomean_llvm_o2_ms": 53.81,
+    "geomean_ratio_vs_o2": 1.65
+  }
+}

@@ -1,0 +1,250 @@
+{
+  "timestamp_utc": "2027-01-01T13:48:20Z",
+  "host": "Linux 7.0.0-1020-azure (x86_64)",
+  "sidra_version": "sidra 0.12.0",
+  "protocol": {
+    "rounds": 5,
+    "warmups": 2,
+    "order": "strict_ABBA"
+  },
+  "builds": {
+    "swc_lines_eff": {
+      "tier": "pure_effects",
+      "opt": "-O2",
+      "total_lines": 94,
+      "code_lines": 79,
+      "verify_raw": "VERIFIED: /home/runner/work/benchmarks/benchmarks/blood-effects/src/swc_lines_eff.sdr (2 functions, 8 obligations proved, cached=0, solved=8, 0 orphan)",
+      "verify_short": "verified",
+      "verify_ms": 153.1,
+      "effects_short": "LineSink:L1, Fail[String]:L2, State[Int]:L1",
+      "cold_s": 0.32,
+      "warm_s": 0.18,
+      "raw_bytes": 116536,
+      "stripped_bytes": 92904
+    },
+    "sgrep_count_eff": {
+      "tier": "pure_effects",
+      "opt": "-O2",
+      "total_lines": 73,
+      "code_lines": 63,
+      "verify_raw": "VERIFIED: /home/runner/work/benchmarks/benchmarks/blood-effects/src/sgrep_count_eff.sdr (1 functions, 1 obligations proved, cached=0, solved=1, 0 orphan)",
+      "verify_short": "verified",
+      "verify_ms": 110.1,
+      "effects_short": "MatchSink:L1, Fail[String]:L2, State[Int]:L1",
+      "cold_s": 0.269,
+      "warm_s": 0.158,
+      "raw_bytes": 67200,
+      "stripped_bytes": 55848
+    },
+    "sjq_eff": {
+      "tier": "pure_effects",
+      "opt": "-O2",
+      "total_lines": 487,
+      "code_lines": 431,
+      "verify_raw": "VERIFIED: /home/runner/work/benchmarks/benchmarks/blood-effects/src/sjq_eff.sdr (3 functions, 3 obligations proved, cached=0, solved=3, 0 orphan)",
+      "verify_short": "verified",
+      "verify_ms": 132.5,
+      "effects_short": "JsonOut:L1, Fail[String]:L2",
+      "cold_s": 0.427,
+      "warm_s": 0.177,
+      "raw_bytes": 85832,
+      "stripped_bytes": 72240
+    },
+    "sgrep_regex_eff": {
+      "tier": "pure_effects",
+      "opt": "-O2",
+      "total_lines": 354,
+      "code_lines": 309,
+      "verify_raw": "VERIFIED: /home/runner/work/benchmarks/benchmarks/blood-effects/src/sgrep_regex_eff.sdr (2 functions, 2 obligations proved, cached=0, solved=2, 0 orphan)",
+      "verify_short": "verified",
+      "verify_ms": 108.1,
+      "effects_short": "MatchSink:L1, Fail[String]:L2",
+      "cold_s": 0.382,
+      "warm_s": 0.164,
+      "raw_bytes": 81216,
+      "stripped_bytes": 68144
+    },
+    "sgrep_regex_simd": {
+      "tier": "effects_plus_simd",
+      "opt": "-O3",
+      "total_lines": 442,
+      "code_lines": 393,
+      "verify_raw": "VERIFIED: /home/runner/work/benchmarks/benchmarks/blood-effects/src/sgrep_regex_simd.sdr (2 functions, 2 obligations proved, cached=2, solved=0, 0 orphan)",
+      "verify_short": "verified",
+      "verify_ms": 90.8,
+      "effects_short": "MatchSink:L1, Fail[String]:L2",
+      "cold_s": 0.429,
+      "warm_s": 0.18,
+      "raw_bytes": 81296,
+      "stripped_bytes": 68144
+    }
+  },
+  "wasm_eff": {
+    "total_lines": 107,
+    "code_lines": 94,
+    "verify_raw": "VERIFIED: /home/runner/work/benchmarks/benchmarks/blood-effects/src/wasm_eff.sdr (1 functions, 1 obligations proved, cached=0, solved=1, 0 orphan)",
+    "verify_short": "verified",
+    "verify_ms": 37.5,
+    "effects_short": "CsvSink:L1, Fail[String]:L2, State[FoldAcc]:L1",
+    "cold_s": 0.028,
+    "valid_wasm": true,
+    "raw_bytes": 3345,
+    "gzip_bytes": 1908
+  },
+  "abba": [
+    {
+      "name": "bwc_lines",
+      "output_bytes": 92,
+      "sha256": "3e8b2e1e444708876fa7212db1ab68f7c71c90a9447ebdc7b37eb0a2864b2f36",
+      "results": {
+        "sidra": {
+          "wall_med_ms": 3.739,
+          "wall_min_ms": 3.604,
+          "wall_max_ms": 4.321,
+          "cpu_med_ms": 10.506,
+          "rss_med_mib": 26.86
+        }
+      },
+      "tier": "pure",
+      "label": "wc -l (48 MiB)"
+    },
+    {
+      "name": "bgrep_count_1t",
+      "output_bytes": 6,
+      "sha256": "75e9d29c5f54e490469438751a9abbeb32706f88b77956283e9d4620f6dcbd85",
+      "results": {
+        "sidra": {
+          "wall_med_ms": 6.349,
+          "wall_min_ms": 6.229,
+          "wall_max_ms": 6.652,
+          "cpu_med_ms": 6.212,
+          "rss_med_mib": 49.64
+        },
+        "ref": {
+          "wall_med_ms": 8.154,
+          "wall_min_ms": 8.094,
+          "wall_max_ms": 8.415,
+          "cpu_med_ms": 8.004,
+          "rss_med_mib": 54.01
+        }
+      },
+      "tier": "pure",
+      "label": "grep -c ERROR (48 MiB)"
+    },
+    {
+      "name": "bjq_ndjson_levels",
+      "output_bytes": 549879,
+      "sha256": "ac26a0e072f369fb7d5db587cb3d8f2759e0bc2ffdbf24c713fb878d1dad89d9",
+      "results": {
+        "sidra": {
+          "wall_med_ms": 26.077,
+          "wall_min_ms": 25.596,
+          "wall_max_ms": 26.283,
+          "cpu_med_ms": 25.785,
+          "rss_med_mib": 26.86
+        },
+        "ref": {
+          "wall_med_ms": 246.094,
+          "wall_min_ms": 244.994,
+          "wall_max_ms": 248.738,
+          "cpu_med_ms": 245.703,
+          "rss_med_mib": 26.86
+        }
+      },
+      "tier": "pure",
+      "label": "jq -r '.level' (14 MiB)"
+    },
+    {
+      "name": "bjq_ndjson_select",
+      "output_bytes": 739635,
+      "sha256": "065c239b693b666f7c34ad35c947889813f28334f881bfcdbb03430428483992",
+      "results": {
+        "sidra": {
+          "wall_med_ms": 32.78,
+          "wall_min_ms": 32.298,
+          "wall_max_ms": 33.785,
+          "cpu_med_ms": 32.477,
+          "rss_med_mib": 26.86
+        },
+        "ref": {
+          "wall_med_ms": 297.794,
+          "wall_min_ms": 294.184,
+          "wall_max_ms": 299.815,
+          "cpu_med_ms": 297.418,
+          "rss_med_mib": 26.86
+        }
+      },
+      "tier": "pure",
+      "label": "jq -c 'select(>=400)|{..}'"
+    },
+    {
+      "name": "bjq_json_array_select",
+      "output_bytes": 58069,
+      "sha256": "745647943717b4cb9ef3e64cd2505667fc128c9a070896a1d51ca63c21d8b625",
+      "results": {
+        "sidra": {
+          "wall_med_ms": 26.837,
+          "wall_min_ms": 26.494,
+          "wall_max_ms": 27.297,
+          "cpu_med_ms": 26.561,
+          "rss_med_mib": 26.86
+        },
+        "ref": {
+          "wall_med_ms": 347.339,
+          "wall_min_ms": 345.028,
+          "wall_max_ms": 349.455,
+          "cpu_med_ms": 346.982,
+          "rss_med_mib": 146.54
+        }
+      },
+      "tier": "pure",
+      "label": "jq -r '.[]|select(>=500)'"
+    },
+    {
+      "name": "bgrep_regex_pure",
+      "output_bytes": 2835982,
+      "sha256": "ddf22ccd0ed11ebbf06c36470c816a7ebd2d9a10dd953b90d7ec583e90e2e0d5",
+      "results": {
+        "sidra": {
+          "wall_med_ms": 30.313,
+          "wall_min_ms": 30.168,
+          "wall_max_ms": 30.363,
+          "cpu_med_ms": 30.046,
+          "rss_med_mib": 58.38
+        },
+        "ref": {
+          "wall_med_ms": 53.517,
+          "wall_min_ms": 53.066,
+          "wall_max_ms": 53.695,
+          "cpu_med_ms": 53.155,
+          "rss_med_mib": 54.15
+        }
+      },
+      "tier": "pure",
+      "label": "grep regex (0 manual SIMD)"
+    },
+    {
+      "name": "bgrep_regex_simd",
+      "output_bytes": 2835982,
+      "sha256": "ddf22ccd0ed11ebbf06c36470c816a7ebd2d9a10dd953b90d7ec583e90e2e0d5",
+      "results": {
+        "sidra": {
+          "wall_med_ms": 19.401,
+          "wall_min_ms": 18.87,
+          "wall_max_ms": 19.513,
+          "cpu_med_ms": 19.168,
+          "rss_med_mib": 56.4
+        },
+        "ref": {
+          "wall_med_ms": 53.278,
+          "wall_min_ms": 52.847,
+          "wall_max_ms": 54.067,
+          "cpu_med_ms": 52.964,
+          "rss_med_mib": 54.15
+        }
+      },
+      "tier": "simd",
+      "label": "grep regex (+std.simd 64B)"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Sidra Benchmarks — Pure Algebraic Effects vs Blood, ripgrep & jq
 
-Reproducible benchmark suite testing **idiomatic, high-level Sidra** (`sidra 0.9.0`) against **Blood `v0.0.25`**, `ripgrep`, and `jq`.
+Reproducible benchmark suite testing **idiomatic, high-level Sidra** (`sidra 0.12.0`) against **Blood `v0.0.25`**, `ripgrep`, and `jq`.
 
 Every Sidra program in [`src/`](src/) is written with:
 - **Zero `Cell`, zero `while`, zero `unsafe`, zero raw `Ptr` / `local Ptr`**
@@ -36,7 +36,23 @@ What `./run.sh` does automatically:
 
 If `blood`, `rg`, `jq`, `node`, or `wasm-opt` are not installed, `./run.sh` smoothly skips those optional comparisons and still runs the full Sidra suite cleanly.
 
-## Reference Results (Apple M5, macOS arm64, ABBA 9-Round Medians)
+## Public GitHub Actions CI Results (`Sidra v0.12.0`)
+
+### Apple Silicon (`macos-15`, [Run #53147227488](https://github.com/sidra-lang/benchmarks/actions/runs/53147227488)) & Linux x86-64 (`ubuntu-24.04`, [Run #53147234768](https://github.com/sidra-lang/benchmarks/actions/runs/53147234768))
+
+| Workload | `macos-15` Sidra `0.12.0` | `macos-15` vs `rg`/`jq` | `ubuntu-24.04` Sidra `0.12.0` | `ubuntu-24.04` vs `rg`/`jq` |
+| --- | ---: | ---: | ---: | ---: |
+| `wc -l` (48 MiB) | **5.50 ms** · 3.2 MiB | — | **3.74 ms** · 26.9 MiB | — |
+| `grep -c ERROR` (48 MiB) | **8.93 ms** · 49.3 MiB | **1.27× faster** vs `rg` (11.33 ms) | **6.35 ms** · 49.6 MiB | **1.28× faster** vs `rg` (8.15 ms) |
+| `jq -r '.level'` (14 MiB) | **23.93 ms** · 16.3 MiB | **13.33× faster** vs `jq` (318.83 ms) | **26.08 ms** · 26.9 MiB | **9.44× faster** vs `jq` (246.09 ms) |
+| `jq -c 'select(>=400)\|{..}'` | **25.79 ms** · 16.5 MiB | **13.70× faster** vs `jq` (353.34 ms) | **32.78 ms** · 26.9 MiB | **9.08× faster** vs `jq` (297.79 ms) |
+| `jq -r '.[]\|select(>=500)'` | **24.25 ms** · 15.8 MiB | **14.17× faster** vs `jq` (343.62 ms) | **26.84 ms** · 26.9 MiB | **12.94× faster** vs `jq` (347.34 ms) |
+| `grep` regex (0 manual SIMD) | **49.55 ms** · 56.9 MiB | **1.63× faster** vs `rg` (80.89 ms) | **30.31 ms** · 58.4 MiB | **1.77× faster** vs `rg` (53.52 ms) |
+| `grep` regex (`+std.simd` 64B) | **22.98 ms** · 54.8 MiB | **3.39× faster** vs `rg` (77.86 ms) | **19.40 ms** · 56.4 MiB | **2.75× faster** vs `rg` (53.28 ms) |
+
+Raw CI JSON: [`results/macos-15.json`](results/macos-15.json) · [`results/ubuntu-24.04.json`](results/ubuntu-24.04.json).
+
+## Historical Reference Results (Apple M5, macOS arm64, ABBA 9-Round Medians)
 
 ### Tier A — Pure High-Level Algebraic Effects (Zero Manual `std.simd` Vectors)
 
