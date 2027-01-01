@@ -7,12 +7,12 @@ use sys.env.args
 use sys.fs.mmapBytes
 use sys.io.{print, eprintLn}
 use std.bytes.{
-    Bytes, ImmBytes, bytesWithCap, bytesPushImmSlice, bytesToString,
-    immBytesLen, immBytesGet, immBytesEqStrAt
+  Bytes, ImmBytes, bytesWithCap, bytesPushImmSlice, bytesToString,
+  immBytesLen, immBytesGet, immBytesEqStrAt
 }
 use std.simd.{
-    U8x16, splat, zero, maskRaw, anyNonZero, prev1Byte16, prev2Bytes16,
-    simdLoadImmBytes4x16, simdU8x16NonZeroMask, immBytesFindByte, (==~)
+  U8x16, splat, zero, maskRaw, anyNonZero, prev1Byte16, prev2Bytes16,
+  simdLoadImmBytes4x16, simdU8x16NonZeroMask, immBytesFindByte, (==~)
 }
 use std.bits.trailingZeros
 use std.eff.{Fail, runFail, failFromResult}
@@ -21,422 +21,422 @@ use std.list.listRev
 // ── Algebraic Effects ────────────────────────────────────────────────────────
 
 effect MatchSink {
-    def emitLine(start: Int, endIncl: Int): Void
+  def emitLine(start: Int, endIncl: Int): Void
 }
 
 // ── Regex AST & Dynamic SIMD Anchor Plan ─────────────────────────────────────
 
 data Atom {
-    ALit(String),
-    AClass(Int, Int),
-    AAlt(List Atom, List Atom),
+  ALit(String),
+  AClass(Int, Int),
+  AAlt(List Atom, List Atom),
 }
 
 data SimdTriplet {
-    NoTriplet,
-    // Matches `b0`, `b1` followed by a byte in `[lo..hi]` (`hi - lo <= 1`) at offset `hitOffset` from anchor start
-    Triplet { b0: Int, b1: Int, lo: Int, hi: Int, hitOffset: Int },
+  NoTriplet,
+  // Matches `b0`, `b1` followed by a byte in `[lo..hi]` (`hi - lo <= 1`) at offset `hitOffset` from anchor start
+  Triplet { b0: Int, b1: Int, lo: Int, hi: Int, hitOffset: Int },
 }
 
 data RegexPlan {
-    Plan {
-        before: List (List Atom),
-        anchorRest: List Atom,
-        after: List (List Atom),
-        anchorLit: String,
-        triplet: SimdTriplet,
-    },
+  Plan {
+    before: List (List Atom),
+    anchorRest: List Atom,
+    after: List (List Atom),
+    anchorLit: String,
+    triplet: SimdTriplet,
+  },
 }
 
 // ── Z3-Verified Pure Kernels (wired directly into hot paths) ─────────────────
 
 verified def inByteRange(b: Int, lo: Int, hi: Int): Bool
-    requires lo <= hi
-    ensures ok -> (ok <==> (b >= lo && b <= hi))
+  requires lo <= hi
+  ensures ok -> (ok <==> (b >= lo && b <= hi))
 = b >= lo && b <= hi
 
 verified def lineSliceLen(totalLen: Int, start: Int, endPos: Int): Int
-    requires totalLen >= 0 && start >= 0 && start <= endPos && endPos <= totalLen
-    ensures r -> r >= 0 && start + r <= totalLen
+  requires totalLen >= 0 && start >= 0 && start <= endPos && endPos <= totalLen
+  ensures r -> r >= 0 && start + r <= totalLen
 = {
-    let endIncl = if (endPos < totalLen) endPos + 1 else endPos;
-    endIncl - start
+  let endIncl = if (endPos < totalLen) endPos + 1 else endPos;
+  endIncl - start
 }
 
 // ── General Regex Parser (identical to `sgrep_regex_eff.sdr`) ────────────────
 
 def parseUint(s: String, n: Int, p0: Int): (Int, Int) / Fail String = {
-    let (acc, endP) = for (i = p0, v = 0) {
-        if (i < n) {
-            let c = strByteAt(s, i);
-            if (c >= 48 && c <= 57) continue(i + 1, v * 10 + (c - 48)) else (v, i)
-        } else (v, i)
-    };
-    if (endP == p0) Fail.fail(f"expected repeat count at offset {p0}") else (acc, endP)
+  let (acc, endP) = for (i = p0, v = 0) {
+    if (i < n) {
+      let c = strByteAt(s, i);
+      if (c >= 48 && c <= 57) continue(i + 1, v * 10 + (c - 48)) else (v, i)
+    } else (v, i)
+  };
+  if (endP == p0) Fail.fail(f"expected repeat count at offset {p0}") else (acc, endP)
 }
 
 def repeatAtoms(atom: Atom, k: Int, acc: List Atom): List Atom =
-    for (i = 0, out = acc) {
-        if (i >= k) out else continue(i + 1, Cons(atom, out))
-    }
+  for (i = 0, out = acc) {
+    if (i >= k) out else continue(i + 1, Cons(atom, out))
+  }
 
 def parseClass(s: String, n: Int, p0: Int): (Atom, Int) / Fail String = {
-    if (p0 + 2 < n && strByteAt(s, p0 + 1) == 45 && p0 + 3 < n && strByteAt(s, p0 + 3) == 93) {
-        let lo = strByteAt(s, p0);
-        let hi = strByteAt(s, p0 + 2);
-        if (lo <= hi) (AClass(lo, hi), p0 + 4)
-        else Fail.fail("invalid descending character class")
-    } else if (p0 + 2 < n && strByteAt(s, p0 + 2) == 93) {
-        let a = strByteAt(s, p0);
-        let b = strByteAt(s, p0 + 1);
-        let (lo, hi) = if (a <= b) (a, b) else (b, a);
-        if (hi - lo <= 1) (AClass(lo, hi), p0 + 3)
-        else (AAlt([AClass(a, a)], [AClass(b, b)]), p0 + 3)
-    } else if (p0 + 1 < n && strByteAt(s, p0 + 1) == 93) {
-        let a = strByteAt(s, p0);
-        (AClass(a, a), p0 + 2)
-    } else Fail.fail(f"unsupported character class at offset {p0}")
+  if (p0 + 2 < n && strByteAt(s, p0 + 1) == 45 && p0 + 3 < n && strByteAt(s, p0 + 3) == 93) {
+    let lo = strByteAt(s, p0);
+    let hi = strByteAt(s, p0 + 2);
+    if (lo <= hi) (AClass(lo, hi), p0 + 4)
+    else Fail.fail("invalid descending character class")
+  } else if (p0 + 2 < n && strByteAt(s, p0 + 2) == 93) {
+    let a = strByteAt(s, p0);
+    let b = strByteAt(s, p0 + 1);
+    let (lo, hi) = if (a <= b) (a, b) else (b, a);
+    if (hi - lo <= 1) (AClass(lo, hi), p0 + 3)
+    else (AAlt([AClass(a, a)], [AClass(b, b)]), p0 + 3)
+  } else if (p0 + 1 < n && strByteAt(s, p0 + 1) == 93) {
+    let a = strByteAt(s, p0);
+    (AClass(a, a), p0 + 2)
+  } else Fail.fail(f"unsupported character class at offset {p0}")
 }
 
 def parseSeq(s: String, n: Int, p0: Int, stopCh: Int): (List Atom, Int) / Fail String = {
-    let (revAtoms, endP) = for (p = p0, acc = Nil) {
-        if (p >= n) (acc, p)
-        else {
-            let c = strByteAt(s, p);
-            if (c == stopCh || c == 124 || (stopCh == -1 && c == 46 && p + 1 < n && strByteAt(s, p + 1) == 42)) {
-                (acc, p)
-            } else if (c == 91) {
-                let (atom, p1) = parseClass(s, n, p + 1);
-                if (p1 < n && strByteAt(s, p1) == 123) {
-                    let (rep, p2) = parseUint(s, n, p1 + 1);
-                    if (p2 < n && strByteAt(s, p2) == 125) continue(p2 + 1, repeatAtoms(atom, rep, acc))
-                    else Fail.fail("unclosed repeat brace")
-                } else continue(p1, Cons(atom, acc))
-            } else if (c == 40) {
-                let (lhs, p1) = parseSeq(s, n, p + 1, 41);
-                if (p1 < n && strByteAt(s, p1) == 124) {
-                    let (rhs, p2) = parseSeq(s, n, p1 + 1, 41);
-                    if (p2 < n && strByteAt(s, p2) == 41) continue(p2 + 1, Cons(AAlt(lhs, rhs), acc))
-                    else Fail.fail("unclosed group")
-                } else if (p1 < n && strByteAt(s, p1) == 41) {
-                    continue(p1 + 1, listRev(lhs))
-                } else Fail.fail("unclosed group")
-            } else {
-                let litEnd = for (q = p) {
-                    if (q >= n) q
-                    else {
-                        let ch = strByteAt(s, q);
-                        if (ch == 91 || ch == 40 || ch == 41 || ch == 124 || ch == 123 || ch == 46) q
-                        else continue(q + 1)
-                    }
-                };
-                if (litEnd == p) Fail.fail(f"unexpected metachar at offset {p}")
-                else continue(litEnd, Cons(ALit(strSlice(s, p, litEnd)), acc))
-            }
-        }
-    };
-    (listRev(revAtoms), endP)
+  let (revAtoms, endP) = for (p = p0, acc = Nil) {
+    if (p >= n) (acc, p)
+    else {
+      let c = strByteAt(s, p);
+      if (c == stopCh || c == 124 || (stopCh == -1 && c == 46 && p + 1 < n && strByteAt(s, p + 1) == 42)) {
+        (acc, p)
+      } else if (c == 91) {
+        let (atom, p1) = parseClass(s, n, p + 1);
+        if (p1 < n && strByteAt(s, p1) == 123) {
+          let (rep, p2) = parseUint(s, n, p1 + 1);
+          if (p2 < n && strByteAt(s, p2) == 125) continue(p2 + 1, repeatAtoms(atom, rep, acc))
+          else Fail.fail("unclosed repeat brace")
+        } else continue(p1, Cons(atom, acc))
+      } else if (c == 40) {
+        let (lhs, p1) = parseSeq(s, n, p + 1, 41);
+        if (p1 < n && strByteAt(s, p1) == 124) {
+          let (rhs, p2) = parseSeq(s, n, p1 + 1, 41);
+          if (p2 < n && strByteAt(s, p2) == 41) continue(p2 + 1, Cons(AAlt(lhs, rhs), acc))
+          else Fail.fail("unclosed group")
+        } else if (p1 < n && strByteAt(s, p1) == 41) {
+          continue(p1 + 1, listRev(lhs))
+        } else Fail.fail("unclosed group")
+      } else {
+        let litEnd = for (q = p) {
+          if (q >= n) q
+          else {
+            let ch = strByteAt(s, q);
+            if (ch == 91 || ch == 40 || ch == 41 || ch == 124 || ch == 123 || ch == 46) q
+            else continue(q + 1)
+          }
+        };
+        if (litEnd == p) Fail.fail(f"unexpected metachar at offset {p}")
+        else continue(litEnd, Cons(ALit(strSlice(s, p, litEnd)), acc))
+      }
+    }
+  };
+  (listRev(revAtoms), endP)
 }
 
 def parseSegments(s: String): List (List Atom) / Fail String = {
-    let n = strLen(s);
-    let (revSegs, _) = for (p = 0, acc = Nil) {
-        let (seg, p1) = parseSeq(s, n, p, -1);
-        let acc1 = Cons(seg, acc);
-        if (p1 + 1 < n && strByteAt(s, p1) == 46 && strByteAt(s, p1 + 1) == 42) continue(p1 + 2, acc1)
-        else if (p1 >= n) (acc1, p1)
-        else Fail.fail(f"unexpected regex token at offset {p1}")
-    };
-    listRev(revSegs)
+  let n = strLen(s);
+  let (revSegs, _) = for (p = 0, acc = Nil) {
+    let (seg, p1) = parseSeq(s, n, p, -1);
+    let acc1 = Cons(seg, acc);
+    if (p1 + 1 < n && strByteAt(s, p1) == 46 && strByteAt(s, p1 + 1) == 42) continue(p1 + 2, acc1)
+    else if (p1 >= n) (acc1, p1)
+    else Fail.fail(f"unexpected regex token at offset {p1}")
+  };
+  listRev(revSegs)
 }
 
 def leadingLit(seg: List Atom): String = match seg {
-    Cons(ALit(lit), _) -> lit,
-    _ -> "",
+  Cons(ALit(lit), _) -> lit,
+  _ -> "",
 }
 
 def anchorRestOf(seg: List Atom): List Atom = match seg {
-    Cons(ALit(_), rest) -> rest,
-    _ -> seg,
+  Cons(ALit(_), rest) -> rest,
+  _ -> seg,
 }
 
 def extractTriplet(seg: List Atom): SimdTriplet = match seg {
-    Cons(ALit(lit), Cons(AClass(lo, hi), _)) if (strLen(lit) >= 2 && hi - lo <= 1) -> {
-        let l = strLen(lit);
-        Triplet { b0: strByteAt(lit, l - 2), b1: strByteAt(lit, l - 1), lo, hi, hitOffset: l }
-    },
-    Cons(ALit(lit), _) if (strLen(lit) >= 3) -> {
-        let c = strByteAt(lit, 2);
-        Triplet { b0: strByteAt(lit, 0), b1: strByteAt(lit, 1), lo: c, hi: c, hitOffset: 2 }
-    },
-    _ -> NoTriplet,
+  Cons(ALit(lit), Cons(AClass(lo, hi), _)) if (strLen(lit) >= 2 && hi - lo <= 1) -> {
+    let l = strLen(lit);
+    Triplet { b0: strByteAt(lit, l - 2), b1: strByteAt(lit, l - 1), lo, hi, hitOffset: l }
+  },
+  Cons(ALit(lit), _) if (strLen(lit) >= 3) -> {
+    let c = strByteAt(lit, 2);
+    Triplet { b0: strByteAt(lit, 0), b1: strByteAt(lit, 1), lo: c, hi: c, hitOffset: 2 }
+  },
+  _ -> NoTriplet,
 }
 
 def segmentSelectivity(seg: List Atom): Int = match seg {
-    Cons(ALit(lit), Cons(AClass(lo, hi), _)) -> strLen(lit) * 4 + (if (hi - lo <= 1) 16 else 4),
-    Cons(ALit(lit), _) -> strLen(lit) * 4,
-    _ -> 0,
+  Cons(ALit(lit), Cons(AClass(lo, hi), _)) -> strLen(lit) * 4 + (if (hi - lo <= 1) 16 else 4),
+  Cons(ALit(lit), _) -> strLen(lit) * 4,
+  _ -> 0,
 }
 
 def buildPlan(segs: List (List Atom)): RegexPlan / Fail String = match segs {
-    Nil -> Fail.fail("empty regex"),
-    Cons(first, _) -> {
-        let (bestIdx, bestSeg, bestLit, _) =
-            for (cur = segs, idx = 0, bIdx = 0, bSeg = first, bLit = leadingLit(first), bScore = segmentSelectivity(first)) {
-                match cur {
-                    Nil -> (bIdx, bSeg, bLit, bScore),
-                    Cons(seg, tail) -> {
-                        let sc = segmentSelectivity(seg);
-                        if (sc > bScore) continue(tail, idx + 1, idx, seg, leadingLit(seg), sc)
-                        else continue(tail, idx + 1, bIdx, bSeg, bLit, bScore)
-                    },
-                }
-            };
-        if (strLen(bestLit) == 0) Fail.fail("regex requires at least one literal anchor")
-        else {
-            let (revBefore, after) = for (cur = segs, idx = 0, bef = Nil) {
-                match cur {
-                    Nil -> (bef, Nil),
-                    Cons(seg, tail) ->
-                        if (idx == bestIdx) (bef, tail)
-                        else continue(tail, idx + 1, Cons(seg, bef)),
-                }
-            };
-            Plan {
-                before: listRev(revBefore),
-                anchorRest: anchorRestOf(bestSeg),
-                after,
-                anchorLit: bestLit,
-                triplet: extractTriplet(bestSeg),
-            }
+  Nil -> Fail.fail("empty regex"),
+  Cons(first, _) -> {
+    let (bestIdx, bestSeg, bestLit, _) =
+      for (cur = segs, idx = 0, bIdx = 0, bSeg = first, bLit = leadingLit(first), bScore = segmentSelectivity(first)) {
+        match cur {
+          Nil -> (bIdx, bSeg, bLit, bScore),
+          Cons(seg, tail) -> {
+            let sc = segmentSelectivity(seg);
+            if (sc > bScore) continue(tail, idx + 1, idx, seg, leadingLit(seg), sc)
+            else continue(tail, idx + 1, bIdx, bSeg, bLit, bScore)
+          },
         }
-    },
+      };
+    if (strLen(bestLit) == 0) Fail.fail("regex requires at least one literal anchor")
+    else {
+      let (revBefore, after) = for (cur = segs, idx = 0, bef = Nil) {
+        match cur {
+          Nil -> (bef, Nil),
+          Cons(seg, tail) ->
+            if (idx == bestIdx) (bef, tail)
+            else continue(tail, idx + 1, Cons(seg, bef)),
+        }
+      };
+      Plan {
+        before: listRev(revBefore),
+        anchorRest: anchorRestOf(bestSeg),
+        after,
+        anchorLit: bestLit,
+        triplet: extractTriplet(bestSeg),
+      }
+    }
+  },
 }
 
 // ── General AST Matcher on Zero-Copy `ImmBytes` ──────────────────────────────
 
 def matchAtomsAt(b: ImmBytes, limit: Int, pos: Int, atoms: List Atom): Int = match atoms {
-    Nil -> pos,
-    Cons(atom, rest) -> match atom {
-        ALit(lit) -> {
-            let lLen = strLen(lit);
-            if (pos + lLen <= limit && immBytesEqStrAt(b, pos, lit))
-                matchAtomsAt(b, limit, pos + lLen, rest)
-            else -1
-        },
-        AClass(lo, hi) ->
-            if (pos < limit) {
-                let ch = immBytesGet(b, pos);
-                if (ch != 10 && inByteRange(ch, lo, hi)) matchAtomsAt(b, limit, pos + 1, rest)
-                else -1
-            } else -1,
-        AAlt(lhs, rhs) -> {
-            let p1 = matchAtomsAt(b, limit, pos, lhs);
-            if (p1 >= 0) matchAtomsAt(b, limit, p1, rest)
-            else {
-                let p2 = matchAtomsAt(b, limit, pos, rhs);
-                if (p2 >= 0) matchAtomsAt(b, limit, p2, rest) else -1
-            }
-        },
+  Nil -> pos,
+  Cons(atom, rest) -> match atom {
+    ALit(lit) -> {
+      let lLen = strLen(lit);
+      if (pos + lLen <= limit && immBytesEqStrAt(b, pos, lit))
+        matchAtomsAt(b, limit, pos + lLen, rest)
+      else -1
     },
+    AClass(lo, hi) ->
+      if (pos < limit) {
+        let ch = immBytesGet(b, pos);
+        if (ch != 10 && inByteRange(ch, lo, hi)) matchAtomsAt(b, limit, pos + 1, rest)
+        else -1
+      } else -1,
+    AAlt(lhs, rhs) -> {
+      let p1 = matchAtomsAt(b, limit, pos, lhs);
+      if (p1 >= 0) matchAtomsAt(b, limit, p1, rest)
+      else {
+        let p2 = matchAtomsAt(b, limit, pos, rhs);
+        if (p2 >= 0) matchAtomsAt(b, limit, p2, rest) else -1
+      }
+    },
+  },
 }
 
 def findSegInLine(b: ImmBytes, start: Int, lineEnd: Int, seg: List Atom): Int = {
-    let lit = leadingLit(seg);
-    let lLen = strLen(lit);
-    if (lLen > 0) {
-        let b0 = strByteAt(lit, 0);
-        let rest = anchorRestOf(seg);
-        for (p = start) {
-            if (p + lLen > lineEnd) -1
-            else {
-                let hit = immBytesFindByte(b, p, b0);
-                if (hit < 0 || hit + lLen > lineEnd) -1
-                else if (immBytesEqStrAt(b, hit, lit)) {
-                    let endP = matchAtomsAt(b, lineEnd, hit + lLen, rest);
-                    if (endP >= 0) endP else continue(hit + 1)
-                } else continue(hit + 1)
-            }
-        }
-    } else {
-        for (p = start) {
-            if (p > lineEnd) -1
-            else {
-                let endP = matchAtomsAt(b, lineEnd, p, seg);
-                if (endP >= 0) endP else continue(p + 1)
-            }
-        }
+  let lit = leadingLit(seg);
+  let lLen = strLen(lit);
+  if (lLen > 0) {
+    let b0 = strByteAt(lit, 0);
+    let rest = anchorRestOf(seg);
+    for (p = start) {
+      if (p + lLen > lineEnd) -1
+      else {
+        let hit = immBytesFindByte(b, p, b0);
+        if (hit < 0 || hit + lLen > lineEnd) -1
+        else if (immBytesEqStrAt(b, hit, lit)) {
+          let endP = matchAtomsAt(b, lineEnd, hit + lLen, rest);
+          if (endP >= 0) endP else continue(hit + 1)
+        } else continue(hit + 1)
+      }
     }
+  } else {
+    for (p = start) {
+      if (p > lineEnd) -1
+      else {
+        let endP = matchAtomsAt(b, lineEnd, p, seg);
+        if (endP >= 0) endP else continue(p + 1)
+      }
+    }
+  }
 }
 
 def matchSegList(b: ImmBytes, start: Int, lineEnd: Int, segs: List (List Atom)): Bool =
-    for (p = start, cur = segs) {
-        match cur {
-            Nil -> true,
-            Cons(seg, rest) -> {
-                let nextP = findSegInLine(b, p, lineEnd, seg);
-                if (nextP < 0) false else continue(nextP, rest)
-            },
-        }
+  for (p = start, cur = segs) {
+    match cur {
+      Nil -> true,
+      Cons(seg, rest) -> {
+        let nextP = findSegInLine(b, p, lineEnd, seg);
+        if (nextP < 0) false else continue(nextP, rest)
+      },
     }
+  }
 
 def findLineStart(b: ImmBytes, pos: Int): Int =
-    for (j = pos) {
-        if (j <= 0 || immBytesGet(b, j - 1) == 10) j else continue(j - 1)
-    }
+  for (j = pos) {
+    if (j <= 0 || immBytesGet(b, j - 1) == 10) j else continue(j - 1)
+  }
 
 def findLineEnd(b: ImmBytes, n: Int, pos: Int): Int = {
-    let nl = immBytesFindByte(b, pos, 10);
-    if (nl < 0) n else nl
+  let nl = immBytesFindByte(b, pos, 10);
+  if (nl < 0) n else nl
 }
 
 def verifyCandidate(
-    b: ImmBytes, n: Int, lineFloor: Int, cand: Int,
-    anchorLit: String, litLen: Int, anchorRest: List Atom,
-    before: List (List Atom), after: List (List Atom)
+  b: ImmBytes, n: Int, lineFloor: Int, cand: Int,
+  anchorLit: String, litLen: Int, anchorRest: List Atom,
+  before: List (List Atom), after: List (List Atom)
 ): Int / MatchSink =
-    if (cand >= lineFloor && cand + litLen <= n && immBytesEqStrAt(b, cand, anchorLit)) {
-        let afterAnchor = matchAtomsAt(b, n, cand + litLen, anchorRest);
-        if (afterAnchor >= 0) {
-            let ls = findLineStart(b, cand);
-            if (matchSegList(b, ls, cand, before)) {
-                let le = findLineEnd(b, n, afterAnchor);
-                if (matchSegList(b, afterAnchor, le, after)) {
-                    let len = lineSliceLen(n, ls, le);
-                    MatchSink.emitLine(ls, ls + len);
-                    ls + len
-                } else -1
-            } else -1
+  if (cand >= lineFloor && cand + litLen <= n && immBytesEqStrAt(b, cand, anchorLit)) {
+    let afterAnchor = matchAtomsAt(b, n, cand + litLen, anchorRest);
+    if (afterAnchor >= 0) {
+      let ls = findLineStart(b, cand);
+      if (matchSegList(b, ls, cand, before)) {
+        let le = findLineEnd(b, n, afterAnchor);
+        if (matchSegList(b, afterAnchor, le, after)) {
+          let len = lineSliceLen(n, ls, le);
+          MatchSink.emitLine(ls, ls + len);
+          ls + len
         } else -1
+      } else -1
     } else -1
+  } else -1
 
 def drainMask(
-    b: ImmBytes, n: Int, lineFloor: Int, base: Int, mask0: Int, litLen: Int, hitOffset: Int,
-    anchorLit: String, anchorRest: List Atom, before: List (List Atom), after: List (List Atom)
+  b: ImmBytes, n: Int, lineFloor: Int, base: Int, mask0: Int, litLen: Int, hitOffset: Int,
+  anchorLit: String, anchorRest: List Atom, before: List (List Atom), after: List (List Atom)
 ): Int / MatchSink =
-    for (mask = mask0) {
-        if (mask == 0) -1
-        else {
-            let hitPos = base + trailingZeros(mask);
-            let jumped = verifyCandidate(b, n, lineFloor, hitPos - hitOffset, anchorLit, litLen, anchorRest, before, after);
-            if (jumped >= 0) jumped else continue(mask & (mask - 1))
-        }
+  for (mask = mask0) {
+    if (mask == 0) -1
+    else {
+      let hitPos = base + trailingZeros(mask);
+      let jumped = verifyCandidate(b, n, lineFloor, hitPos - hitOffset, anchorLit, litLen, anchorRest, before, after);
+      if (jumped >= 0) jumped else continue(mask & (mask - 1))
     }
+  }
 
 def drain4(
-    b: ImmBytes, n: Int, lineFloor: Int, base: Int, litLen: Int, hitOffset: Int,
-    c0: U8x16, c1: U8x16, c2: U8x16, c3: U8x16,
-    anchorLit: String, anchorRest: List Atom, before: List (List Atom), after: List (List Atom)
+  b: ImmBytes, n: Int, lineFloor: Int, base: Int, litLen: Int, hitOffset: Int,
+  c0: U8x16, c1: U8x16, c2: U8x16, c3: U8x16,
+  anchorLit: String, anchorRest: List Atom, before: List (List Atom), after: List (List Atom)
 ): Int / MatchSink = {
-    let j0 = if (anyNonZero(c0)) drainMask(b, n, lineFloor, base, simdU8x16NonZeroMask(c0), litLen, hitOffset, anchorLit, anchorRest, before, after) else -1;
-    if (j0 >= 0) j0
+  let j0 = if (anyNonZero(c0)) drainMask(b, n, lineFloor, base, simdU8x16NonZeroMask(c0), litLen, hitOffset, anchorLit, anchorRest, before, after) else -1;
+  if (j0 >= 0) j0
+  else {
+    let j1 = if (anyNonZero(c1)) drainMask(b, n, lineFloor, base + 16, simdU8x16NonZeroMask(c1), litLen, hitOffset, anchorLit, anchorRest, before, after) else -1;
+    if (j1 >= 0) j1
     else {
-        let j1 = if (anyNonZero(c1)) drainMask(b, n, lineFloor, base + 16, simdU8x16NonZeroMask(c1), litLen, hitOffset, anchorLit, anchorRest, before, after) else -1;
-        if (j1 >= 0) j1
-        else {
-            let j2 = if (anyNonZero(c2)) drainMask(b, n, lineFloor, base + 32, simdU8x16NonZeroMask(c2), litLen, hitOffset, anchorLit, anchorRest, before, after) else -1;
-            if (j2 >= 0) j2
-            else if (anyNonZero(c3)) drainMask(b, n, lineFloor, base + 48, simdU8x16NonZeroMask(c3), litLen, hitOffset, anchorLit, anchorRest, before, after)
-            else -1
-        }
+      let j2 = if (anyNonZero(c2)) drainMask(b, n, lineFloor, base + 32, simdU8x16NonZeroMask(c2), litLen, hitOffset, anchorLit, anchorRest, before, after) else -1;
+      if (j2 >= 0) j2
+      else if (anyNonZero(c3)) drainMask(b, n, lineFloor, base + 48, simdU8x16NonZeroMask(c3), litLen, hitOffset, anchorLit, anchorRest, before, after)
+      else -1
     }
+  }
 }
 
 def scanSimd64(
-    b: ImmBytes, n: Int, b0: Int, b1: Int, lo: Int, hi: Int, hitOffset: Int,
-    anchorLit: String, anchorRest: List Atom, before: List (List Atom), after: List (List Atom)
+  b: ImmBytes, n: Int, b0: Int, b1: Int, lo: Int, hi: Int, hitOffset: Int,
+  anchorLit: String, anchorRest: List Atom, before: List (List Atom), after: List (List Atom)
 ): Void / MatchSink = {
-    let litLen = strLen(anchorLit);
-    let vB0: U8x16 = splat(b0);
-    let vB1: U8x16 = splat(b1);
-    let vLo: U8x16 = splat(lo);
-    let vHi: U8x16 = splat(hi);
-    let z: U8x16 = zero();
-    let tailStart = for (i = 0, lineFloor = 0, prev0 = z, prev1 = z) {
-        if (i + 64 > n) (i, lineFloor)
-        else {
-            let (v0, v1, v2, v3) = simdLoadImmBytes4x16(b, i);
-            let m0a = maskRaw(v0 ==~ vB0);
-            let m0b = maskRaw(v0 ==~ vB1);
-            let c0 = prev2Bytes16(m0a, prev0) & prev1Byte16(m0b, prev1) & (maskRaw(v0 ==~ vLo) | maskRaw(v0 ==~ vHi));
+  let litLen = strLen(anchorLit);
+  let vB0: U8x16 = splat(b0);
+  let vB1: U8x16 = splat(b1);
+  let vLo: U8x16 = splat(lo);
+  let vHi: U8x16 = splat(hi);
+  let z: U8x16 = zero();
+  let tailStart = for (i = 0, lineFloor = 0, prev0 = z, prev1 = z) {
+    if (i + 64 > n) (i, lineFloor)
+    else {
+      let (v0, v1, v2, v3) = simdLoadImmBytes4x16(b, i);
+      let m0a = maskRaw(v0 ==~ vB0);
+      let m0b = maskRaw(v0 ==~ vB1);
+      let c0 = prev2Bytes16(m0a, prev0) & prev1Byte16(m0b, prev1) & (maskRaw(v0 ==~ vLo) | maskRaw(v0 ==~ vHi));
 
-            let m1a = maskRaw(v1 ==~ vB0);
-            let m1b = maskRaw(v1 ==~ vB1);
-            let c1 = prev2Bytes16(m1a, m0a) & prev1Byte16(m1b, m0b) & (maskRaw(v1 ==~ vLo) | maskRaw(v1 ==~ vHi));
+      let m1a = maskRaw(v1 ==~ vB0);
+      let m1b = maskRaw(v1 ==~ vB1);
+      let c1 = prev2Bytes16(m1a, m0a) & prev1Byte16(m1b, m0b) & (maskRaw(v1 ==~ vLo) | maskRaw(v1 ==~ vHi));
 
-            let m2a = maskRaw(v2 ==~ vB0);
-            let m2b = maskRaw(v2 ==~ vB1);
-            let c2 = prev2Bytes16(m2a, m1a) & prev1Byte16(m2b, m1b) & (maskRaw(v2 ==~ vLo) | maskRaw(v2 ==~ vHi));
+      let m2a = maskRaw(v2 ==~ vB0);
+      let m2b = maskRaw(v2 ==~ vB1);
+      let c2 = prev2Bytes16(m2a, m1a) & prev1Byte16(m2b, m1b) & (maskRaw(v2 ==~ vLo) | maskRaw(v2 ==~ vHi));
 
-            let m3a = maskRaw(v3 ==~ vB0);
-            let m3b = maskRaw(v3 ==~ vB1);
-            let c3 = prev2Bytes16(m3a, m2a) & prev1Byte16(m3b, m2b) & (maskRaw(v3 ==~ vLo) | maskRaw(v3 ==~ vHi));
+      let m3a = maskRaw(v3 ==~ vB0);
+      let m3b = maskRaw(v3 ==~ vB1);
+      let c3 = prev2Bytes16(m3a, m2a) & prev1Byte16(m3b, m2b) & (maskRaw(v3 ==~ vLo) | maskRaw(v3 ==~ vHi));
 
-            if (anyNonZero((c0 | c1) | (c2 | c3))) {
-                let jumped = drain4(b, n, lineFloor, i, litLen, hitOffset, c0, c1, c2, c3, anchorLit, anchorRest, before, after);
-                if (jumped >= 0) continue(jumped, jumped, z, z)
-                else continue(i + 64, lineFloor, m3a, m3b)
-            } else continue(i + 64, lineFloor, m3a, m3b)
-        }
-    };
-    let (startJ, floor0) = tailStart;
-    for (j = startJ, floor = floor0) {
-        if (j >= n) ()
-        else {
-            let ch = immBytesGet(b, j);
-            if (inByteRange(ch, lo, hi)) {
-                let jumped = verifyCandidate(b, n, floor, j - hitOffset, anchorLit, litLen, anchorRest, before, after);
-                if (jumped >= 0) continue(jumped, jumped) else continue(j + 1, floor)
-            } else continue(j + 1, floor)
-        }
+      if (anyNonZero((c0 | c1) | (c2 | c3))) {
+        let jumped = drain4(b, n, lineFloor, i, litLen, hitOffset, c0, c1, c2, c3, anchorLit, anchorRest, before, after);
+        if (jumped >= 0) continue(jumped, jumped, z, z)
+        else continue(i + 64, lineFloor, m3a, m3b)
+      } else continue(i + 64, lineFloor, m3a, m3b)
     }
+  };
+  let (startJ, floor0) = tailStart;
+  for (j = startJ, floor = floor0) {
+    if (j >= n) ()
+    else {
+      let ch = immBytesGet(b, j);
+      if (inByteRange(ch, lo, hi)) {
+        let jumped = verifyCandidate(b, n, floor, j - hitOffset, anchorLit, litLen, anchorRest, before, after);
+        if (jumped >= 0) continue(jumped, jumped) else continue(j + 1, floor)
+      } else continue(j + 1, floor)
+    }
+  }
 }
 
 def scanScalar(
-    b: ImmBytes, n: Int, anchorLit: String, anchorRest: List Atom,
-    before: List (List Atom), after: List (List Atom)
+  b: ImmBytes, n: Int, anchorLit: String, anchorRest: List Atom,
+  before: List (List Atom), after: List (List Atom)
 ): Void / MatchSink = {
-    let litLen = strLen(anchorLit);
-    let b0 = strByteAt(anchorLit, 0);
-    for (i = 0) {
-        if (i >= n) ()
-        else {
-            let hit = immBytesFindByte(b, i, b0);
-            if (hit < 0) ()
-            else {
-                let jumped = verifyCandidate(b, n, i, hit, anchorLit, litLen, anchorRest, before, after);
-                if (jumped >= 0) continue(jumped) else continue(hit + 1)
-            }
-        }
+  let litLen = strLen(anchorLit);
+  let b0 = strByteAt(anchorLit, 0);
+  for (i = 0) {
+    if (i >= n) ()
+    else {
+      let hit = immBytesFindByte(b, i, b0);
+      if (hit < 0) ()
+      else {
+        let jumped = verifyCandidate(b, n, i, hit, anchorLit, litLen, anchorRest, before, after);
+        if (jumped >= 0) continue(jumped) else continue(hit + 1)
+      }
     }
+  }
 }
 
 def searchRegex(pattern: String, b: ImmBytes): Bytes / Fail String = {
-    let segs = parseSegments(pattern);
-    let Plan { before, anchorRest, after, anchorLit, triplet } = buildPlan(segs);
-    let n = immBytesLen(b);
-    let out = bytesWithCap(1 << 22);
-    // Layer-1 tail-resumptive handler: zero heap allocation, statically inlined.
-    match match triplet {
-        Triplet { b0, b1, lo, hi, hitOffset } -> scanSimd64(b, n, b0, b1, lo, hi, hitOffset, anchorLit, anchorRest, before, after),
-        NoTriplet -> scanScalar(b, n, anchorLit, anchorRest, before, after),
-    } {
-        _ -> out,
-        effect MatchSink.emitLine(s, e) -> {
-            bytesPushImmSlice(out, b, s, e - s);
-            resume(())
-        },
-    }
+  let segs = parseSegments(pattern);
+  let Plan { before, anchorRest, after, anchorLit, triplet } = buildPlan(segs);
+  let n = immBytesLen(b);
+  let out = bytesWithCap(1 << 22);
+  // Layer-1 tail-resumptive handler: zero heap allocation, statically inlined.
+  match match triplet {
+    Triplet { b0, b1, lo, hi, hitOffset } -> scanSimd64(b, n, b0, b1, lo, hi, hitOffset, anchorLit, anchorRest, before, after),
+    NoTriplet -> scanScalar(b, n, anchorLit, anchorRest, before, after),
+  } {
+    _ -> out,
+    effect MatchSink.emitLine(s, e) -> {
+      bytesPushImmSlice (out, b, s, e - s);
+      resume (())
+    },
+  }
 }
 
 def main(): Int = match args() {
-    Cons(_, Cons(pattern, Cons(path, _))) ->
-        match runFail(() -> {
-            let b = failFromResult(mmapBytes(path));
-            searchRegex(pattern, b)
-        }) {
-            Ok(out) -> { print(bytesToString(out)); 0 },
-            Err(e) -> { eprintLn(e); 1 },
-        },
-    _ -> { eprintLn("usage: sgrep_regex_simd <pattern> <file>"); 2 },
+  Cons(_, Cons(pattern, Cons(path, _))) ->
+    match runFail(() -> {
+      let b = failFromResult(mmapBytes(path));
+      searchRegex(pattern, b)
+    }) {
+      Ok(out) -> { print(bytesToString(out)); 0 },
+      Err(e) -> { eprintLn(e); 1 },
+    },
+  _ -> { eprintLn("usage: sgrep_regex_simd <pattern> <file>"); 2 },
 }
