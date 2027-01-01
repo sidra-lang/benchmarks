@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 3-Way Reproducible Benchmark Suite:
-  Pure Sidra (v0.10.0 + official json/crypto/compress v0.3.0)
+  Pure Sidra (v0.12.0 + official json/crypto/compress v0.3.1)
   vs Grace (v0.3.9) vs Ichor (v0.10.2)
 across all 17 workloads (8 Stdlib + 9 Codegen) from egoist/grace bench/vs_ichor.py.
 
@@ -138,9 +138,9 @@ pub fn main() -> i64 {
 # Track 1: 8 Stdlib / Official Package Workloads
 STDLIB_WORKLOADS = [
     ("sha256", "SHA-256", "64 MiB digest", "std.sha256", "bench/std_grace/sha256.grace", "bench/std_ichor/sha256.ichor", "c46af5afefd58e2679edfeb6c3823706b8796e6494d8c9c76d3d8dfdde43fc11"),
-    ("base64", "Base64", "32 MiB enc+dec", "crypto.sdr v0.3.0", "bench/std_grace/base64.grace", "bench/std_ichor/base64.ichor", "33595392"),
-    ("json", "JSON", "100k objs · 7.8 MB", "json.sdr v0.3.0", "bench/std_grace/json.grace", "bench/std_ichor/json.ichor", "100000"),
-    ("crc32c", "CRC-32C", "100 MB Castagnoli", "compress.sdr v0.3.0", "bench/std_grace/crc32c.grace", "bench/std_ichor/crc32c.ichor", "2380675165"),
+    ("base64", "Base64", "32 MiB enc+dec", "crypto.sdr v0.3.1", "bench/std_grace/base64.grace", "bench/std_ichor/base64.ichor", "33595392"),
+    ("json", "JSON", "100k objs · 7.8 MB", "json.sdr v0.3.1", "bench/std_grace/json.grace", "bench/std_ichor/json.ichor", "100000"),
+    ("crc32c", "CRC-32C", "100 MB Castagnoli", "compress.sdr v0.3.1", "bench/std_grace/crc32c.grace", "bench/std_ichor/crc32c.ichor", "2380675165"),
     ("sort", "Sort", "2M i64 ascending", "pure Sidra radix", "bench/std_grace/sort.grace", "bench/std_ichor/sort.ichor", "529663518"),
     ("mapint", "HashMap", "2.5M ops", "std.map", "bench/std_grace/mapint.grace", "bench/std_ichor/mapint.ichor", "1500006000000"),
     ("heap", "BinaryHeap", "2M push+pop", "pure Sidra 4-ary", "bench/std_grace/heap.grace", "bench/std_ichor/heap.ichor", "1701327552"),
@@ -312,7 +312,7 @@ def build_summary_md(payload: dict) -> str:
         "| Field | Value |",
         "| --- | --- |",
         f"| **CPU / OS** | `{m['cpu']}` · `{m['os']}` |",
-        f"| **Sidra** | `{m['sidra_version']}` (`-O2 --single-cgu`, zero `Cell`/`while`/`unsafe`/C FFI; official `json/crypto/compress v0.3.0` + `std.*`) |",
+        f"| **Sidra** | `{m['sidra_version']}` (`-O2 --single-cgu`, zero `Cell`/`while`/`unsafe`/C FFI; official `json/crypto/compress v0.3.1` + `std.*`) |",
         f"| **Grace** | `{m['grace_version']}` (`--release`, tag `{m['grace_ref']}` @ `{m['grace_sha'][:7]}`) |",
         f"| **Ichor** | `{m['ichor_version']}` (`--release`, tag `{m['ichor_ref']}` @ `{m['ichor_sha'][:7]}`) |",
         f"| **Methodology** | Isolated C `vfork()+execvp()+wait4()` · {m['runs_stdlib']}-run stdlib / {m['runs_codegen']}-run codegen ABBA medians · 17/17 exact checksums |",
@@ -573,11 +573,11 @@ def main() -> None:
 
         compliance = {}
         if os.environ.get("JSON_SUITE_SUMMARY"):
-            compliance["JSONTestSuite (json.sdr v0.3.0)"] = os.environ["JSON_SUITE_SUMMARY"]
+            compliance["JSONTestSuite (json.sdr v0.3.1)"] = os.environ["JSON_SUITE_SUMMARY"]
         if os.environ.get("CRYPTO_SPEC_SUMMARY"):
-            compliance["RFC 4648 (crypto.sdr v0.3.0)"] = os.environ["CRYPTO_SPEC_SUMMARY"]
+            compliance["RFC 4648 (crypto.sdr v0.3.1)"] = os.environ["CRYPTO_SPEC_SUMMARY"]
         if os.environ.get("COMPRESS_SPEC_SUMMARY"):
-            compliance["RFC 3720 CRC-32C (compress.sdr v0.3.0)"] = os.environ["COMPRESS_SPEC_SUMMARY"]
+            compliance["RFC 3720 CRC-32C (compress.sdr v0.3.1)"] = os.environ["COMPRESS_SPEC_SUMMARY"]
 
         gh_url = ""
         if os.environ.get("GITHUB_SERVER_URL") and os.environ.get("GITHUB_REPOSITORY") and os.environ.get("GITHUB_RUN_ID"):

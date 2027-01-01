@@ -4,20 +4,20 @@ version = 2
 [[pkg]]
 name = "toml"
 url = "github.com/sidra-lang/toml.sdr"
-version = "0.3.0"
-rev = "919c8e56e8ebc25e876d0765d8e9d7c2a74f5e27"
-sha256 = "c5febe0f0df726671a230b12bc47366143b6db7b95daa0588d5de5e26086ed16"
+version = "0.3.1"
+rev = "4acb2d50d39cd4047ce608fcb8d5a4aaba3928e0"
+sha256 = "a48d45592c9941eb97776287fbf7ad81aa80c776cc6d1735545cc15261753c65"
 
 [[pkg]]
 name = "yaml"
 url = "github.com/sidra-lang/yaml.sdr"
-version = "0.3.0"
-rev = "8e42cbe061bb6f86594285f36cd2003b7f30d95a"
-sha256 = "acb1ffa66a0e36dd97a9f07a6914d1a16f45800ad4f7b535b5b5ef1ef3e91dcb"
+version = "0.3.1"
+rev = "449702102139effe2f91ad7111540b6f6b74c455"
+sha256 = "4af0cf9f455f088df72bf58f7c74cab0f65934a934fdbe57b74eac7b7f428f73"
 
 [[pkg]]
 name = "parsec"
 url = "github.com/sidra-lang/parsec.sdr"
-version = "0.4.3"
-rev = "3bd5944e6fbe1625a0cf3e5cec952e5af93942a8"
-sha256 = "16f7a540d8979676ea2d710c7d0e188bbc5eb58c97692f6b1fbbe5ffc9fb8ab5"
+version = "0.4.4"
+rev = "f2681bbd0c84775bcf85aa56996dd5b39a58565c"
+sha256 = "1ccf5456f79ad2d42917646ce97a8a7d714b00c5c7bd91a115f6dfe40008e20c"

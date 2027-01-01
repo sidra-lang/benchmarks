@@ -133,7 +133,7 @@ def build_html(data: dict) -> str:
     s = data["summary"]
     hw_label = short_cpu_label(m.get("cpu", "CPU"), m.get("runner", ""))
 
-    sidra_tag = m.get("sidra_ref", "v0.10.0").lstrip("v")
+    sidra_tag = m.get("sidra_ref", "v0.12.0").lstrip("v")
     grace_tag = m.get("grace_ref", "v0.3.9").lstrip("v")
     ichor_tag = m.get("ichor_ref", "v0.10.2").lstrip("v")
 

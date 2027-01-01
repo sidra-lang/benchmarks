@@ -1,0 +1,121 @@
+name: "Benchmark: Roast Native Backend (4-Dimension Suite)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions runner platform"
+        type: choice
+        default: "macos-15"
+        options:
+          - macos-15
+          - ubuntu-24.04
+      sidra_version:
+        description: "Sidra release tag (e.g. latest or v0.12.0)"
+        type: string
+        default: "latest"
+      leaderboards_repo:
+        description: "CompilerBench leaderboards repo (owner/name)"
+        type: string
+        default: "CompilerBench/leaderboards"
+      leaderboards_ref:
+        description: "Git ref/branch/SHA of leaderboards repo"
+        type: string
+        default: "main"
+      rounds:
+        description: "Interleaved benchmark rounds"
+        type: string
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  bench-roast-native:
+    name: "roast-native (${{ inputs.runner || 'macos-15' }})"
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout benchmarks repository
+        uses: actions/checkout@v4
+
+      - name: Resolve exact Sidra release tag and SHA
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQ_SIDRA: ${{ inputs.sidra_version || 'latest' }}
+        run: |
+          if [ "$REQ_SIDRA" = "latest" ]; then
+            SIDRA_TAG="$(gh api repos/sidra-lang/sidra.sdr/releases/latest --jq .tag_name)"
+          else
+            SIDRA_TAG="$REQ_SIDRA"
+          fi
+          SIDRA_SHA="$(gh api "repos/sidra-lang/sidra.sdr/commits/${SIDRA_TAG}" --jq .sha)"
+          echo "sidra_tag=$SIDRA_TAG" >> "$GITHUB_OUTPUT"
+          echo "sidra_sha=$SIDRA_SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved Sidra: $SIDRA_TAG ($SIDRA_SHA)"
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang xz-utils
+          clang --version | head -n 1
+
+      - name: Install Sidra (${{ steps.resolve.outputs.sidra_tag }})
+        env:
+          SIDRA_TAG: ${{ steps.resolve.outputs.sidra_tag }}
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="sidra-${SIDRA_TAG}-darwin-arm64.tar.gz"
+          else
+            ASSET="sidra-${SIDRA_TAG}-linux-x86_64.tar.gz"
+          fi
+          mkdir -p "$HOME/.sidra"
+          curl -fsSL --retry 3 "https://github.com/sidra-lang/sidra.sdr/releases/download/${SIDRA_TAG}/${ASSET}" \
+            | tar -xz -C "$HOME/.sidra" --strip-components=1
+          echo "$HOME/.sidra/bin" >> "$GITHUB_PATH"
+          echo "SIDRA_BIN=$HOME/.sidra/bin/sidra" >> "$GITHUB_ENV"
+          "$HOME/.sidra/bin/sidra" --version
+
+      - name: Clone Sidra bench_gc workload & CompilerBench Arena 20 source
+        env:
+          SIDRA_TAG: ${{ steps.resolve.outputs.sidra_tag }}
+          LB_REPO: ${{ inputs.leaderboards_repo || 'CompilerBench/leaderboards' }}
+          LB_REF: ${{ inputs.leaderboards_ref || 'main' }}
+        run: |
+          git clone --depth 1 --branch "${SIDRA_TAG}" https://github.com/sidra-lang/sidra.sdr.git /tmp/sidra-src
+          git clone --depth 1 --branch "${LB_REF}" "https://github.com/${LB_REPO}.git" /tmp/leaderboards
+          (cd /tmp/leaderboards/fighters/sidra && "$SIDRA_BIN" fetch && "$SIDRA_BIN" test)
+
+      - name: Run 4-dimension Roast Native vs LLVM benchmark
+        env:
+          BENCH_RUNNER: "GitHub Actions ${{ inputs.runner || 'macos-15' }}"
+          SIDRA_REF: ${{ steps.resolve.outputs.sidra_tag }}
+          SIDRA_SHA: ${{ steps.resolve.outputs.sidra_sha }}
+        run: |
+          python3 roast-native/scripts/bench.py \
+            --sidra "$SIDRA_BIN" \
+            --arena-dir /tmp/leaderboards/fighters/sidra \
+            --bench-gc /tmp/sidra-src/scripts/bench_gc/workload.sdr \
+            --rounds "${{ inputs.rounds || '3' }}" \
+            --json roast-native/.bench_data/results.json \
+            --csv roast-native/.bench_data/results.csv \
+            --summary-md roast-native/.bench_data/summary.md
+
+      - name: Write Markdown comparison table to GitHub Job Summary
+        run: |
+          cat roast-native/.bench_data/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: roast-native-${{ inputs.runner || 'macos-15' }}
+          path: |
+            roast-native/.bench_data/results.json
+            roast-native/.bench_data/results.csv
+            roast-native/.bench_data/summary.md
+          retention-days: 30

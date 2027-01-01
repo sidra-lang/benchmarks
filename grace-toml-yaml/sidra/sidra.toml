@@ -3,5 +3,5 @@ version = "0.2.0"
 src_dir = "src"
 
 [deps]
-toml = { git = "github.com/sidra-lang/toml.sdr", version = "0.3.0" }
-yaml = { git = "github.com/sidra-lang/yaml.sdr", version = "0.3.0" }
+toml = { git = "github.com/sidra-lang/toml.sdr", version = "0.3.1" }
+yaml = { git = "github.com/sidra-lang/yaml.sdr", version = "0.3.1" }

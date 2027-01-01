@@ -125,7 +125,7 @@ def build_html(data: dict) -> str:
     os_str = data.get("os", "")
     vers = data.get("versions", {})
 
-    sidra_ver = vers.get("sidra", "0.10.0")
+    sidra_ver = vers.get("sidra", "0.12.0")
     grace_ver = vers.get("grace", "0.3.8")
     grace_sha = (vers.get("grace_sha") or "")[:7]
     zig_ver = ".".join(vers.get("zig", "0.14.1").split(".")[:2])
@@ -502,7 +502,7 @@ def build_html(data: dict) -> str:
   </div>
 
   <div class="footer">
-    <span class="foot-left">Isolated C wait4() · {runs}-run median · Official toml/yaml.sdr v0.3.0 · Z3 verified</span>
+    <span class="foot-left">Isolated C wait4() · {runs}-run median · Official toml/yaml.sdr v0.3.1 · Z3 verified</span>
     <span class="foot-right">github.com/sidra-lang/benchmarks</span>
   </div>
 </div>

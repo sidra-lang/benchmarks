@@ -175,8 +175,8 @@ jobs:
         run: |
           TMP_COMP="$(mktemp -d)"
 
-          # 1. Official JSONTestSuite against sidra-lang/json.sdr v0.3.0
-          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/json.sdr.git "$TMP_COMP/json.sdr"
+          # 1. Official JSONTestSuite against sidra-lang/json.sdr v0.3.1
+          git clone --depth 1 --branch v0.3.1 https://github.com/sidra-lang/json.sdr.git "$TMP_COMP/json.sdr"
           (cd "$TMP_COMP/json.sdr" && "$SIDRA_BIN" fetch && "$SIDRA_BIN" verify && "$SIDRA_BIN" test --release && "$SIDRA_BIN" build tools/json_test_decoder.sdr -O2 -o "$TMP_COMP/json_test_decoder")
           git clone --depth 1 https://github.com/nst/JSONTestSuite.git "$TMP_COMP/JSONTestSuite"
           JT_LINE="$(python3 - "$TMP_COMP/json_test_decoder" "$TMP_COMP/JSONTestSuite/test_parsing" <<'PY'
@@ -204,13 +204,13 @@ jobs:
           echo "JSONTestSuite: $JT_LINE"
           echo "json_suite=$JT_LINE" >> "$GITHUB_OUTPUT"
 
-          # 2. Official crypto.sdr v0.3.0 (Z3 verify + RFC 4648 release tests)
-          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/crypto.sdr.git "$TMP_COMP/crypto.sdr"
+          # 2. Official crypto.sdr v0.3.1 (Z3 verify + RFC 4648 release tests)
+          git clone --depth 1 --branch v0.3.1 https://github.com/sidra-lang/crypto.sdr.git "$TMP_COMP/crypto.sdr"
           (cd "$TMP_COMP/crypto.sdr" && "$SIDRA_BIN" verify && "$SIDRA_BIN" test --release)
           echo "crypto_spec=Z3 verified + RFC 4648 spec suite 100% PASS" >> "$GITHUB_OUTPUT"
 
-          # 3. Official compress.sdr v0.3.0 (Z3 verify + RFC 3720 CRC-32C release tests)
-          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/compress.sdr.git "$TMP_COMP/compress.sdr"
+          # 3. Official compress.sdr v0.3.1 (Z3 verify + RFC 3720 CRC-32C release tests)
+          git clone --depth 1 --branch v0.3.1 https://github.com/sidra-lang/compress.sdr.git "$TMP_COMP/compress.sdr"
           (cd "$TMP_COMP/compress.sdr" && "$SIDRA_BIN" verify && "$SIDRA_BIN" test --release)
           echo "compress_spec=Z3 verified + RFC 3720 CRC-32C spec suite 100% PASS" >> "$GITHUB_OUTPUT"
 

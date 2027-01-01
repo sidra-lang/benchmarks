@@ -156,7 +156,7 @@ jobs:
         id: compliance
         run: |
           TMP_COMP="$(mktemp -d)"
-          # 1. BurntSushi toml-test v2.2.0 (-toml=1.0) against official sidra-lang/toml.sdr v0.3.0
+          # 1. BurntSushi toml-test v2.2.0 (-toml=1.0) against official sidra-lang/toml.sdr v0.3.1
           if [ "${{ runner.os }}" = "macOS" ]; then
             TT_URL="https://github.com/toml-lang/toml-test/releases/download/v2.2.0/toml-test-v2.2.0-darwin-arm64.gz"
           else
@@ -164,15 +164,15 @@ jobs:
           fi
           curl -fsSL --retry 3 "$TT_URL" | gunzip > "$TMP_COMP/toml-test"
           chmod +x "$TMP_COMP/toml-test"
-          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/toml.sdr.git "$TMP_COMP/toml.sdr"
+          git clone --depth 1 --branch v0.3.1 https://github.com/sidra-lang/toml.sdr.git "$TMP_COMP/toml.sdr"
           (cd "$TMP_COMP/toml.sdr" && "$SIDRA_BIN" fetch && "$SIDRA_BIN" verify && "$SIDRA_BIN" build tools/toml_test_decoder.sdr -O2 -o "$TMP_COMP/toml_test_decoder")
           TT_OUT="$("$TMP_COMP/toml-test" test -toml=1.0 -decoder "$TMP_COMP/toml_test_decoder")"
           echo "$TT_OUT"
           TT_LINE="$(echo "$TT_OUT" | grep -E 'valid tests:|invalid tests:' | tr '\n' '; ' | sed 's/; $//')"
           echo "toml_test=$TT_LINE" >> "$GITHUB_OUTPUT"
 
-          # 2. Official yaml-test-suite (data branch) against official sidra-lang/yaml.sdr v0.3.0
-          git clone --depth 1 --branch v0.3.0 https://github.com/sidra-lang/yaml.sdr.git "$TMP_COMP/yaml.sdr"
+          # 2. Official yaml-test-suite (data branch) against official sidra-lang/yaml.sdr v0.3.1
+          git clone --depth 1 --branch v0.3.1 https://github.com/sidra-lang/yaml.sdr.git "$TMP_COMP/yaml.sdr"
           (cd "$TMP_COMP/yaml.sdr" && "$SIDRA_BIN" fetch && "$SIDRA_BIN" verify && "$SIDRA_BIN" build tools/yaml_test_decoder.sdr -O2 -o "$TMP_COMP/yaml_test_decoder")
           git clone --depth 1 --branch data https://github.com/yaml/yaml-test-suite.git "$TMP_COMP/yaml-test-suite"
           YT_LINE="$(python3 - "$TMP_COMP/yaml_test_decoder" "$TMP_COMP/yaml-test-suite" <<'PY'

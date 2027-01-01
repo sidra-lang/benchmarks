@@ -13,7 +13,7 @@ use std.bytes.{
   bytesPushStr, bytesPushInt, bytesToString, immBytesLen, immBytesGet, immBytesEqStrAt
 }
 use std.eff.{Fail, runFail, failFromResult}
-use std.list.{listLen, listRev}
+use std.list.listRev
 
 // ── Algebraic Effects ────────────────────────────────────────────────────────
 
@@ -189,8 +189,8 @@ def parseQuery(src: String): Query / Fail String = {
 }
 
 def listToImmArray(xs: List String): ImmArray String = {
-  let len = listLen(xs);
-  let arr = arrayNew(len, "");
+  let n = len(xs);
+  let arr = arrayNew(n, "");
   let _ = for (cur = xs, i = 0) {
     match cur {
       Nil -> i,

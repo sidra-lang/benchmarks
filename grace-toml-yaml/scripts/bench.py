@@ -75,7 +75,7 @@ def collect_versions() -> dict:
     rust_raw = probe_version([rustc_bin, "--version"]) if rustc_bin else ""
     clang_raw = probe_version([clang_bin, "--version"]) if clang_bin else ""
 
-    sidra_ver = extract_semver(sidra_raw, keep_patch=True) or "0.10.0"
+    sidra_ver = extract_semver(sidra_raw, keep_patch=True) or "0.12.0"
     grace_ver = extract_semver(grace_raw, keep_patch=True) or os.environ.get("GRACE_REF", "").lstrip("v") or "0.3.8"
     zig_ver = extract_semver(zig_raw, keep_patch=True) or "0.14.1"
     rust_ver = extract_semver(rust_raw, keep_patch=True) or "1.101"
@@ -137,7 +137,7 @@ def build_harness() -> None:
 def build_sidra() -> dict:
     info = {}
     sidra_bin = os.environ.get("SIDRA_BIN") or shutil.which("sidra") or "sidra"
-    # 0. Fetch pinned official `toml.sdr` v0.3.0 & `yaml.sdr` v0.3.0 packages
+    # 0. Fetch pinned official `toml.sdr` v0.3.1 & `yaml.sdr` v0.3.1 packages
     run_cmd([sidra_bin, "fetch"], cwd=SIDRA_DIR)
 
     # 1. Z3 verification on benchmark entrypoints & official packages
@@ -292,7 +292,7 @@ def format_summary_md(payload: dict, toml_order: list, yaml_order: list) -> str:
         f"| **Runner / OS** | `{payload.get('runner') or payload['os']}` (`{payload['os']}`) |",
         f"| **CPU** | `{payload['cpu']}` |",
         f"| **Protocol** | Isolated C `vfork() + execvp() + wait4()`, `{payload['runs']}`-run ABBA interleaved median, `100%` byte-for-byte stdout parity |",
-        f"| **Sidra** | {fmt_ver(v.get('sidra_raw') or v.get('sidra', ''), v.get('sidra_sha', ''), '`-O3 --single-cgu`, official `toml.sdr v0.3.0` / `yaml.sdr v0.3.0`')} |",
+        f"| **Sidra** | {fmt_ver(v.get('sidra_raw') or v.get('sidra', ''), v.get('sidra_sha', ''), '`-O3 --single-cgu`, official `toml.sdr v0.3.1` / `yaml.sdr v0.3.1`')} |",
         f"| **Grace** | {fmt_ver(v.get('grace_raw') or v.get('grace', ''), v.get('grace_sha', ''), '`--release`')} |",
         f"| **C++** | {fmt_ver(v.get('clang_raw') or 'clang++', '', '`-O3`, `toml++` / `rapidyaml 0.16`')} |",
         f"| **Zig** | {fmt_ver(v.get('zig_raw') or v.get('zig', ''), '', '`-OReleaseFast`, `zig-toml` / `kubkon/zig-yaml`')} |",
@@ -391,7 +391,7 @@ def main() -> None:
 
     # Discover all available prebuilt / freshly built binaries
     toml_candidates = [
-        ("sidra", f"Sidra {s_ver} (toml.sdr v0.3.0)", BIN / "sidra_toml"),
+        ("sidra", f"Sidra {s_ver} (toml.sdr v0.3.1)", BIN / "sidra_toml"),
         ("grace", f"Grace {g_ver} (std.toml)", BIN / "grace_toml_nat" if (BIN / "grace_toml_nat").exists() else BIN / "grace_toml"),
         ("zig", f"Zig {z_ver} (zig-toml)", BIN / "zig_toml"),
         ("cpp", "C++ (toml++)", BIN / "cpp_toml"),
@@ -399,7 +399,7 @@ def main() -> None:
         ("rust", f"Rust {r_ver} (toml 0.8)", BIN / "rust_toml"),
     ]
     yaml_candidates = [
-        ("sidra", f"Sidra {s_ver} (yaml.sdr v0.3.0)", BIN / "sidra_yaml"),
+        ("sidra", f"Sidra {s_ver} (yaml.sdr v0.3.1)", BIN / "sidra_yaml"),
         ("grace", f"Grace {g_ver} (std.yaml)", BIN / "grace_yaml_nat" if (BIN / "grace_yaml_nat").exists() else BIN / "grace_yaml"),
         ("cpp", "C++ (rapidyaml 0.16)", BIN / "cpp_yaml"),
         ("zig", f"Zig {z_ver} (zig-yaml)", BIN / "zig_yaml"),

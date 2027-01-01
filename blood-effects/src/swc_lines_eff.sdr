@@ -8,7 +8,6 @@ use std.bytes.{Bytes, bytesWithCap}
 use std.simd.bytesCountByte
 use std.conc.parMap
 use std.eff.{State, execState, Fail, runFail, failFromResult}
-use std.list.listFold
 use std.str.intToStr
 
 effect LineSink {
@@ -83,7 +82,7 @@ def countFileLines(path: String): Int / Fail String = {
   if (n <= 0) 0
   else splitSpans(n)
     |> (spans -> parMap(spans, ((s0, e0)) -> countSpan(fd, s0, e0)))
-    |> (counts -> listFold(counts, 0, (acc, x) -> acc + x))
+    |> (counts -> foldl(counts, 0, (acc, x) -> acc + x))
 }
 
 def main(): Int = match args() {
