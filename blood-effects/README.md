@@ -54,9 +54,11 @@ Raw CI JSON: [`results/macos-15.json`](results/macos-15.json) · [`results/ubunt
 
 ## Historical Reference Results (Apple M5, macOS arm64, ABBA 9-Round Medians)
 
+> **Historical Baseline**: The tables below archive earlier **`Sidra 0.9.0`** Apple M5 measurements recorded before the `v0.12.0` CI runs above; they are kept solely as a direct Blood `v0.0.25` reference.
+
 ### Tier A — Pure High-Level Algebraic Effects (Zero Manual `std.simd` Vectors)
 
-| Workload | Sidra LOC / Cold / Stripped | Blood `v0.0.25` | **Sidra `0.9.0`** | `rg` / `jq` | Sidra vs Blood |
+| Workload | Sidra LOC / Cold / Stripped | Blood `v0.0.25` | **Sidra `0.9.0` (M5 archive)** | `rg` / `jq` | Sidra vs Blood |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `grep -c ERROR` (48 MiB) | 73 LOC / **0.241 s** / **86.5 KB** | 6.70 ms | **5.52 ms** | `rg`: 7.80 ms | **1.22× faster** (1.42× vs `rg`) |
 | `jq -r '.level'` (14 MiB, 0 SIMD) | 487 LOC / **0.256 s** / **103.6 KB** | 16.06 ms | **12.55 ms** | `jq`: 152.71 ms | **1.28× faster** (12.2× vs `jq`) |
@@ -67,7 +69,7 @@ Raw CI JSON: [`results/macos-15.json`](results/macos-15.json) · [`results/ubunt
 
 ### Tier B — Explicitly Separated: Algebraic Effects + `std.simd` 64B Dynamic Prefilter
 
-| Workload | Sidra LOC / Cold / Stripped | Blood `v0.0.25` | **Sidra `0.9.0`** | `rg` | Sidra vs Blood |
+| Workload | Sidra LOC / Cold / Stripped | Blood `v0.0.25` | **Sidra `0.9.0` (M5 archive)** | `rg` | Sidra vs Blood |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `grep` regex (`sgrep_regex_simd.sdr`) | 442 LOC / **0.282 s** / **103.4 KB** | 13.02 ms | **9.93 ms** | 32.75 ms | **1.31× faster** (**3.30× vs `rg`**) |
 
