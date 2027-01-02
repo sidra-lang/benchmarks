@@ -1,11 +1,11 @@
-# Sidra `v0.12.0` — Roast Native Backend (Wave N3) vs LLVM `-O2` (4-Dimension Suite)
+# Sidra `v0.12.0` — Roast Native Backend vs LLVM `-O2` (4-Dimension Suite)
 
-Public, GitHub-Actions–reproducible, parity-gated 4-dimension benchmark comparing **Sidra `v0.12.0`'s pure-Sidra Roast Native Backend (`--backend=native`, Wave N3 — Mach-O arm64 & ELF64 x86_64)** against **LLVM 20 (`--backend=llvm -O2` and `--dev`)** across:
+Public, CI-reproducible, parity-gated 4-dimension benchmark comparing **Sidra `v0.12.0`'s self-hosted Roast Native Backend (`--backend=native`, Mach-O arm64 & ELF64 x86_64 — zero LLVM dependency)** against **LLVM 20 (`--backend=llvm -O2` and `--dev`)** across:
 
-1. **Arena 20 Runtime** — all 20 CompilerBench Arena pure-Sidra jobs × 24 seeds (**480/480 byte-exact parity gate**), featuring **stdlib Wave 3C-2** (`std.regex` SIMD-prefiltered DFA, `std.bigint` base-2⁶⁴) and **physical 0-`while`**.
+1. **Arena 20 Runtime** — 20 pure-Sidra systems & algorithm workloads × 24 seeds (**480/480 byte-exact parity gate**), including SIMD-prefiltered DFA `std.regex`, base-2⁶⁴ `std.bigint`, and `json.sdr v0.3.1`.
 2. **Cold Compile Speed** — isolated `--no-cache` cold builds (fresh `SIDRA_CACHE_DIR` per run, interleaved 3-round median).
 3. **Stripped Binary Size** — `--strip` native executable bytes (`Arena 20` & `bench_gc`).
-4. **`bench_gc` Runtime** — all 5 Perceus RC & MT cycle-GC scenarios from `sidra.sdr/scripts/bench_gc/workload.sdr` (**5/5 output parity gate**).
+4. **`bench_gc` Runtime** — all 5 Perceus RC & concurrent cycle-GC scenarios from `sidra.sdr/scripts/bench_gc/workload.sdr` (**5/5 output parity gate**).
 
 ## GitHub Actions CI Results (`Sidra v0.12.0` · `fb84a4c631`)
 

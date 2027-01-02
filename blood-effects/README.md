@@ -1,21 +1,19 @@
-# Sidra Benchmarks — Pure Algebraic Effects vs Blood, ripgrep & jq
+# Sidra Benchmarks — Algebraic Effects vs Blood, ripgrep & jq
 
-Reproducible benchmark suite testing **idiomatic, high-level Sidra** (`sidra 0.12.0`) against **Blood `v0.0.25`**, `ripgrep`, and `jq`.
+Can direct-style algebraic effects and compile-time Z3 proofs match or beat hand-tuned C and Rust CLI tools without `unsafe`, mutable cells, or C FFI?
 
-Every Sidra program in [`src/`](src/) is written with:
-- **Zero `Cell`, zero `while`, zero `unsafe`, zero raw `Ptr` / `local Ptr`**
-- **Real Algebraic Effects** (`effect` / `match ... effect`), verified via `sidra build --report-effects` to compile to **Layer-1 zero-allocation evidence passing** (`L1`) and `Fail` (`L2`)
+This suite benchmarks **idiomatic, high-level Sidra (`v0.12.0`)** against **Blood `v0.0.25`**, `ripgrep`, and `jq`. Every Sidra program in [`src/`](src/) is written with:
+- **Zero `Cell`, zero `unsafe`, zero raw `Ptr` / `local Ptr`, and zero C FFI**
+- **Direct-style Algebraic Effects** (`effect` / `match ... effect`), verified via `sidra build --report-effects` to lower to **Layer-1 zero-allocation evidence passing** (`L1`) and structured `Fail` (`L2`)
 - **Immutable `for (...)` state loops** and exhaustive ADT pattern matching
-- **Built-in Z3 formal verification** (`verified def` + `sidra verify --check-wired`, `0 orphan` kernels)
-- **Zero hardcoded queries, field names, or regex patterns** (runtime-parsed and cross-checked byte-for-byte on unseen queries/regexes against `jq` and `rg`)
-
-![Blood vs Sidra on Apple M5](assets/sidra-vs-blood-x.png)
+- **Wired Z3 formal verification** (`verified def` + `sidra verify --check-wired`, `0 orphan` kernels)
+- **Zero hardcoded queries, field names, or regex patterns** (parsed at runtime and checked byte-for-byte on unseen inputs against `jq` and `rg`)
 
 ## Quick Start (One-Command Repro)
 
 ```bash
 git clone https://github.com/sidra-lang/benchmarks
-cd benchmarks
+cd benchmarks/blood-effects
 ./run.sh
 ```
 
@@ -54,7 +52,9 @@ Raw CI JSON: [`results/macos-15.json`](results/macos-15.json) · [`results/ubunt
 
 ## Historical Reference Results (Apple M5, macOS arm64, ABBA 9-Round Medians)
 
-> **Historical Baseline**: The tables below archive earlier **`Sidra 0.9.0`** Apple M5 measurements recorded before the `v0.12.0` CI runs above; they are kept solely as a direct Blood `v0.0.25` reference.
+> **Historical Baseline**: The chart and tables below archive earlier **`Sidra 0.9.0`** Apple M5 measurements recorded before the `v0.12.0` CI runs above; they are preserved as a direct local comparison against Blood `v0.0.25`.
+
+![Blood vs Sidra on Apple M5 (Sidra 0.9.0 archive)](assets/sidra-vs-blood-x.png)
 
 ### Tier A — Pure High-Level Algebraic Effects (Zero Manual `std.simd` Vectors)
 
